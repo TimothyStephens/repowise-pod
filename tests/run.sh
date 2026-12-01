@@ -6,7 +6,8 @@
 #   REPOWISE_SITE=<site-packages> bash tests/run.sh
 #                                   also patch a real Repowise 0.62.0 install (a scratch copy of it)
 #
-# A test that cannot run is reported as SKIP and the run is not green (exit 3).
+# AGENTBOX_DIR (default ../agentbox) locates agentbox for the compose check, which also needs PyYAML.
+# Exit: 0 when green, 1 on any failure, 3 when nothing failed but a test could not run (reported as SKIP).
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)

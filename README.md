@@ -28,10 +28,10 @@ POD_REPOS=https://github.com/<you>/<repo-a>.git,https://github.com/<you>/<repo-b
 POD_REFRESH_MINUTES=30
 ```
 
-- `POD_REPOS`: https:// git URLs, comma-separated. No credentials in the URL, no ssh or file URLs (refused).
+- `POD_REPOS`: https:// git URLs, separated by commas or spaces. No credentials in the URL, no ssh or file URLs (refused).
   Each clone is named after the URL's last part; two URLs with the same name are refused. Private repos
   are not supported.
-- `POD_REFRESH_MINUTES` (default 30): how often it fetches and re-indexes what changed.
+- `POD_REFRESH_MINUTES` (default 30, whole minutes): how often it fetches and re-indexes what changed.
 - With a single repo Repowise makes no workspace: the repo is indexed in place and the dashboard serves it
   from there. Adding a second repo later turns the index into a workspace on the next sync; restart the pod
   (`podman restart <container>`) so the dashboard serves the workspace.
@@ -68,13 +68,16 @@ names that agents wrote, rendered by a web app. To change the port, edit `compos
 - `Containerfile`: Debian's Python 3.11 on the Node 24 image; every Python package pinned by hash
   (`requirements.txt`, installed with `--no-deps`); the web UI bundle downloaded at build time and checked
   against a sha256 (Repowise publishes none, so it was taken by hand); `tini` as PID 1.
-- `pod/run.sh`: seeds the UI into `$HOME/.repowise/web` (so `repowise serve` never downloads one), syncs,
-  then serves on 127.0.0.1 inside the container; `socat` carries container port 8080 to the UI. The UI's
+- `pod/run.sh`: seeds the UI into `$HOME/.repowise/web` (so `repowise serve` never downloads one), syncs
+  (then again every `POD_REFRESH_MINUTES`), and serves on 127.0.0.1 inside the container; `socat` carries container port 8080 to the UI. The UI's
   own server forwards every API call, so the API is never exposed and needs no key.
 - `pod/sync.sh`: clone or fetch each repo (the clones follow the remote's default branch, force pushes
-  included), then `repowise init` the first time and `repowise update --workspace` after.
+  included) and give each a Repowise config with every agent-facing file off; then `repowise init` the
+  first time, and after that `repowise update` in the one clone, or `repowise workspace add` for a new
+  repo and `repowise update --workspace`.
 - `pod/patch_repowise.py`: see "No vector store".
-- Telemetry is off (`REPOWISE_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, `REPOWISE_OFFLINE`). The container still
+- Telemetry and phone-home are off (`REPOWISE_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, `REPOWISE_OFFLINE`, and
+  the bundled libraries' switches in the `Containerfile`; see `docs/decisions.md`). The container still
   has the deploy's normal egress, which the sync needs; the browser fetches contributors' avatars from
   avatars.githubusercontent.com.
 

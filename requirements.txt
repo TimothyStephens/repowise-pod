@@ -1,8 +1,8 @@
-# Repowise 0.62.0 and every package it installs, pinned by hash (pip-compile --generate-hashes,
-# 30 Nov 2026), installed with `pip install --no-deps --require-hashes`. Left out on purpose:
-# deprecation, lance-namespace, lance-namespace-urllib3-client, lancedb, overrides, pyarrow -- lancedb and the packages only it needs
-# (pod/patch_repowise.py, docs/decisions.md). To bump Repowise: re-run pip-compile on
-# `repowise==<new>`, drop the same packages, and re-read the patch against the new source.
+# Repowise 0.62.0 and every package it installs, pinned by hash (pip-compile --generate-hashes), installed
+# with `pip install --no-deps --require-hashes`. Left out: lancedb and the packages only it needs
+# (deprecation, lance-namespace, lance-namespace-urllib3-client, overrides, pyarrow).
+# See docs/decisions.md, "30 Nov 2026: no vector store; lancedb not installed, one function patched".
+# To bump Repowise: README, "Bumping Repowise".
 aiohappyeyeballs==2.7.1 \
     --hash=sha256:065665c041c42a5938ed220bdcd7230f22527fbec085e1853d2402c8a3615d9d \
     --hash=sha256:9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472

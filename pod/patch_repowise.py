@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Patch the installed Repowise so it indexes without a vector store (docs/decisions.md, 30 Nov 2026).
+"""Patch the installed Repowise so it indexes without a vector store.
 
-LanceDB's x86-64 wheels use AVX2: on a CPU without it even `import lancedb` dies with SIGILL, which no
-`except` can catch. The image does not install lancedb, and this patch makes the one place that always
-opens a LanceDB store, `build_vector_store`, return None when REPOWISE_POD_NO_VECTORS=1. Repowise documents
-None as "embedding is off for this run"; every other LanceDB path is guarded by `.repowise/lancedb`
-existing, which then never happens, and the server treats a missing lancedb as "no vector index".
-Full-text search keeps working; semantic search needs an embedder, which this pod does not use anyway.
+    patch_repowise.py [SITE_PACKAGES]     (default: the running interpreter's purelib)
 
-Refuses, and fails the build, when the version or the patched lines are not the ones this was written
-against, or when lancedb is installed: a Repowise bump is then a deliberate change to this file.
+Rewrites `build_vector_store` in SITE_PACKAGES/repowise/cli/providers/vector_store.py (OLD -> NEW) so it
+returns None when REPOWISE_POD_NO_VECTORS=1, which Repowise treats as "embedding is off for this run".
+Prints "patched" or, for a file already patched, "already patched", with the file's path.
 
-    patch_repowise.py [SITE_PACKAGES]     (default: the running interpreter's)
+Exits non-zero with a message, changing nothing, when lancedb is installed, the installed Repowise is not
+VERSION, or the file does not hold OLD exactly once: a Repowise bump is a deliberate change to this file.
+
+Why: LanceDB's x86-64 wheels need AVX2 and `import lancedb` dies with SIGILL without it.
+See docs/decisions.md, "30 Nov 2026: no vector store; lancedb not installed, one function patched".
 """
 import importlib.util
 import os
@@ -36,6 +36,7 @@ NEW = '''    import os
 
 
 def installed_version(site):
+    """The version in SITE's repowise-<version>.dist-info, or None when Repowise is not installed there."""
     for name in os.listdir(site):
         if name.startswith("repowise-") and name.endswith(".dist-info"):
             return name[len("repowise-"):-len(".dist-info")]
@@ -43,6 +44,7 @@ def installed_version(site):
 
 
 def patch(site):
+    """Apply NEW to SITE's vector_store.py; return "patched" or "already patched", or raise SystemExit."""
     version = installed_version(site)
     if version != VERSION:
         raise SystemExit(f"patch_repowise: Repowise {version} installed, this patch is for {VERSION}")

@@ -1,10 +1,14 @@
 #!/bin/bash
-# The pod's entrypoint (under tini -g): seed the web UI, sync once, refresh every POD_REFRESH_MINUTES,
-# and serve the dashboard.
+# The pod's entrypoint (under tini -g): seed the web UI, sync once, run sync.sh every POD_REFRESH_MINUTES in
+# the background, and exec `repowise serve` on 127.0.0.1 (API 7337, UI 3000); socat carries POD_PORT to the UI.
 #
-# Repowise listens on 127.0.0.1 only (API 7337, UI 3000): its API refuses non-local requests without a key,
-# and the UI's own server forwards every API call, so the browser only ever reaches the UI. socat carries
-# the container port (POD_PORT, 8080) to the UI; compose publishes that on the host's 127.0.0.1.
+# Usage: run.sh (no arguments). With POD_RUN_SOURCED=1, sourcing it only defines the functions (for tests).
+# Environment: POD_REFRESH_MINUTES (whole minutes, default 30), POD_DATA (default /data), POD_OPT (default
+#   /opt/repowise, holding web/ and sync.sh), POD_PORT (default 8080), REPOWISE (default: repowise on PATH),
+#   HOME (the UI is seeded into $HOME/.repowise/web); sync.sh reads POD_REPOS.
+# Exit: 2 for a bad POD_REFRESH_MINUTES; 1 when the first sync fails and there is no index yet; otherwise
+#   the process becomes serve. A failed later sync is logged and the last index stays served.
+# Why loopback and socat: see docs/decisions.md, "30 Nov 2026: loopback inside, socat to the published port, 127.0.0.1 outside".
 set -euo pipefail
 
 OPT="${POD_OPT:-/opt/repowise}"
@@ -68,9 +72,8 @@ main() {
   fi
   refresh_loop &
   socat "TCP-LISTEN:$PORT,fork,reuseaddr" TCP:127.0.0.1:3000 &
-  # serve shows the workspace (or the one repo) in its cwd. It also builds a `packages/web` it finds in a
-  # PARENT of its cwd: the parents here are the workspace, $DATA and /, and sync.sh refuses a clone named
-  # `packages`. A repo added later turns the index into a workspace: restart the pod (README).
+  # serve shows its cwd and builds a `packages/web` found in any parent of it (sync.sh refuses that name).
+  # See docs/decisions.md, "1 Dec 2026: one repo is indexed in place; no clone named `packages`".
   cd "$(serve_dir)"
   exec "$RW" serve --no-open --host 127.0.0.1 --port 7337 --ui-port 3000
 }

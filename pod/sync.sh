@@ -1,27 +1,30 @@
 #!/bin/bash
-# One sync round: clone or fast-forward every repo in POD_REPOS into the workspace, then index.
+# One sync round: clone or fast-forward every repo in POD_REPOS into $POD_DATA/workspace, then index with
+# Repowise (init the first time, update after; a repo new to an existing workspace is added first).
 #
-# POD_REPOS: comma- or space-separated https:// git URLs (from .env). Only https, no credentials in the URL,
-# no file:// or ssh: the pod indexes what you have pushed, not a checkout an agent can write. Each clone is
-# named after the URL's last path part (minus .git); two URLs with the same name are refused.
+# Usage: sync.sh (no arguments).
+# Environment: POD_REPOS: comma- or space-separated https:// git URLs (from .env); no credentials, query,
+#   file:// or ssh. Each clone is named after the URL's last path part (minus .git).
+#   POD_DATA (default /data), REPOWISE (default: repowise on PATH).
+# Exit: 0 when every repo synced and the index ran; 2 when refused before any clone (a bad URL, two URLs with
+#   one name, a clone named `packages`, an empty POD_REPOS); 1 when a repo failed to clone or fetch or is a
+#   clone of another URL (the others still sync and index); a failing repowise command's status otherwise.
 # A repo removed from POD_REPOS stays in the workspace until you remove it by hand (README).
-#
-# Environment: POD_DATA (default /data), REPOWISE (default: repowise on PATH).
+# Why https clones only: see docs/decisions.md, "30 Nov 2026: clone from the remote, never bind a checkout".
 set -euo pipefail
 
 DATA="${POD_DATA:-/data}"
 WS="$DATA/workspace"
 RW="${REPOWISE:-repowise}"
+export REPOWISE_SKIP_EDITOR_SETUP=1   # Repowise registers nothing in editors' or agents' global config
 # init writes nothing outside .repowise/ with these: no CLAUDE.md, AGENTS.md, hooks, MCP or editor config.
-export REPOWISE_SKIP_EDITOR_SETUP=1   # nor register anything in editors' or agents' global config
 NO_AGENT_SETUP=(--no-claude-md --no-agents --no-codex --no-hook --no-distill-hook --no-editor-setup
                 --no-save-key --no-onboarding)
 
 log() { printf 'sync: %s\n' "$*" >&2; }
 
-# seed_config DIR: before Repowise first touches a clone, its config with every agent-facing file off. init
-# writes the same through its --no-* switches, but `workspace add` has none of them and wrote
-# .claude/CLAUDE.md into the added repo (tests/e2e.sh, 1 Dec 2026). Keys: repowise/core/settings/areas.
+# seed_config DIR: give a clone with no config one with every agent-facing file off (keys: repowise/core/settings/areas).
+# See docs/decisions.md, "1 Dec 2026: every clone gets an agent-off config before Repowise touches it".
 seed_config() {
   [ -f "$1/.repowise/config.yaml" ] && return 0
   mkdir -p "$1/.repowise"
@@ -115,9 +118,8 @@ main() {
     fi
   done
   cd "$WS"
-  # Repowise makes a workspace only for two or more repos: `init .` over one indexes that repo in place
-  # and writes no .repowise-workspace.yaml. That one repo is then updated where it is (run.sh serves it
-  # from there); a second repo makes the next init build the workspace.
+  # `init .` over one repo indexes it in place with no workspace file; a second repo makes the next init build one.
+  # See docs/decisions.md, "1 Dec 2026: one repo is indexed in place; no clone named `packages`".
   if [ ! -f .repowise-workspace.yaml ] && [ "${#names[@]}" -eq 1 ] && [ -f "${names[0]}/.repowise/wiki.db" ]; then
     (cd "${names[0]}" && "$RW" update)
   elif [ ! -f .repowise-workspace.yaml ]; then

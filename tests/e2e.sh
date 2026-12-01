@@ -7,7 +7,7 @@
 #     REPOWISE_BIN: a venv with requirements.txt installed and the patch run
 #     REPOWISE_WEB: the UI bundle (repowise-web.tar.gz, checked against the Containerfile's sha256) extracted
 #
-# Minutes per index. Needs no network: fixture repos only, telemetry off.
+# Minutes per index. Needs no network: fixture repos only, telemetry off. Exit 0 when every check passes, else 1.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
