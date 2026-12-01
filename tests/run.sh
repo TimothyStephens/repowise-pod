@@ -163,6 +163,10 @@ REQ="$HERE/requirements.txt"
 version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$HERE/pod/patch_repowise.py")
 check "pins: the Containerfile builds the Repowise version the patch is for" \
   grep -qx "ARG REPOWISE_VERSION=$version" "$HERE/Containerfile"
+for v in DO_NOT_TRACK=1 REPOWISE_TELEMETRY_DISABLED=1 REPOWISE_OFFLINE=1 LITELLM_OFFLINE_MODE=true \
+         LITELLM_LOCAL_MODEL_COST_MAP=True NEXT_TELEMETRY_DISABLED=1 HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_OFFLINE=1; do
+  check "telemetry: the image sets $v" grep -qE "^\s+$v( \\\\)?\$" "$HERE/Containerfile"
+done
 check "pins: the UI bundle has a sha256" grep -qE '^ARG WEB_SHA256=[0-9a-f]{64}$' "$HERE/Containerfile"
 if [ -f "$REQ" ]; then
   check "pins: requirements.txt installs that Repowise" grep -qx "repowise==$version \\\\" "$REQ"

@@ -84,3 +84,19 @@
   init, add and update agree. tests/e2e.sh checks after every round that git sees nothing new in a clone but
   `.repowise/` and that no CLAUDE.md, AGENTS.md, .claude, .codex, .mcp.json, .cursor or .vscode exists
   under the data dir or HOME.
+
+## 1 Dec 2026: every telemetry and phone-home switch off, audited
+
+- **What:** the image sets DO_NOT_TRACK, REPOWISE_TELEMETRY_DISABLED, REPOWISE_OFFLINE, LITELLM_OFFLINE_MODE,
+  LITELLM_LOCAL_MODEL_COST_MAP, NEXT_TELEMETRY_DISABLED, HF_HUB_DISABLE_TELEMETRY and HF_HUB_OFFLINE;
+  tests/run.sh checks each.
+- **Why, from the 0.62.0 source:** Repowise has two telemetry emitters, the CLI's
+  (`cli/platform/settings.py`) and the server's (`core/platform/telemetry.py`), both posting to
+  api.repowise.dev/telemetry/events and both off under any of the first three variables; its PyPI version
+  check (`core/upgrade/release.py::fetch_latest_version`, called by serve and update) is off under the same.
+  litellm fetches its model price list from GitHub at import unless offline (`get_model_cost_map.py`);
+  Repowise imports it only for model features, which the pod does not use. The UI bundle carries no
+  analytics (searched for the usual services; the only hits were SVG attribute names). Left on, and
+  user-initiated only: the "Help us improve Repowise" form posts to api.repowise.dev/feedback when
+  submitted. Not telemetry but outbound: the browser loads contributors' avatars from
+  avatars.githubusercontent.com, which tells GitHub which usernames the dashboard shows.

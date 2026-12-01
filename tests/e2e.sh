@@ -26,7 +26,9 @@ bad() { FAIL=$((FAIL + 1)); printf 'FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf 
 check() { local name="$1" out; shift; if out=$("$@" 2>&1); then ok "$name"; else bad "$name" "$out"; fi; }
 
 export HOME="$WORK/home" PATH="$BIN:$PATH" REPOWISE="$BIN/repowise"
-export REPOWISE_POD_NO_VECTORS=1 REPOWISE_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 REPOWISE_OFFLINE=1 REPOWISE_NO_OPEN=1
+export REPOWISE_POD_NO_VECTORS=1 REPOWISE_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 REPOWISE_OFFLINE=1 REPOWISE_NO_OPEN=1 \
+       LITELLM_OFFLINE_MODE=true LITELLM_LOCAL_MODEL_COST_MAP=True NEXT_TELEMETRY_DISABLED=1 \
+       HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_OFFLINE=1
 export GIT_CONFIG_GLOBAL="$WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$HOME" "$WORK/opt"
 # The UI the way the image has it, seeded into HOME by run.sh's own function.

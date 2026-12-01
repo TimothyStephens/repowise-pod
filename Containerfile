@@ -32,16 +32,25 @@ COPY pod/run.sh pod/sync.sh /opt/repowise/
 
 # The image's own unprivileged user. HOME is on the data volume: Repowise keeps a cache key and its copy of
 # the UI there.
+# Telemetry and phone-home, all off (docs/decisions.md, 1 Dec): Repowise's CLI and server telemetry and its
+# PyPI version check stop on any of DO_NOT_TRACK, REPOWISE_TELEMETRY_DISABLED, REPOWISE_OFFLINE; the rest
+# are the bundled libraries' own switches (litellm's model price list fetched at import, Next.js,
+# huggingface-hub), set though the pod's paths do not reach them.
 USER node
 ENV PATH=/opt/repowise/venv/bin:$PATH \
     HOME=/data/home \
     POD_DATA=/data \
     REPOWISE_POD_NO_VECTORS=1 \
-    REPOWISE_TELEMETRY_DISABLED=1 \
-    DO_NOT_TRACK=1 \
-    REPOWISE_OFFLINE=1 \
     REPOWISE_NO_OPEN=1 \
-    REPOWISE_SKIP_EDITOR_SETUP=1
+    REPOWISE_SKIP_EDITOR_SETUP=1 \
+    DO_NOT_TRACK=1 \
+    REPOWISE_TELEMETRY_DISABLED=1 \
+    REPOWISE_OFFLINE=1 \
+    LITELLM_OFFLINE_MODE=true \
+    LITELLM_LOCAL_MODEL_COST_MAP=True \
+    NEXT_TELEMETRY_DISABLED=1 \
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    HF_HUB_OFFLINE=1
 EXPOSE 8080
 # tini -g: signals go to the whole process group (serve, its Node UI, socat, the refresh loop), and it
 # reaps them; without it a stopped serve left its Node child running.
