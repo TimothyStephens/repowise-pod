@@ -1,0 +1,110 @@
+# repowise-pod
+
+[Repowise](https://github.com/repowise-dev/repowise)'s local dashboard as a pod: the architecture map,
+knowledge graph, code-health map, dead code and doc drift of your repositories, in a browser tab on this
+machine. It runs as an agentbox live stack (`ab deploy`), outside every session; nothing in agentbox
+changes.
+
+It indexes what you have **pushed**: it clones each repo over https into its own volume and fetches on a
+timer. It never sees a checkout an agent can write, and it needs no binds of agentbox grants (the deploy
+gate refuses those anyway).
+
+## What you get, and what not
+
+- Built from code, with no model and no key: Overview, Architecture, Knowledge Graph, Code Health
+  (map, findings, performance, dead code), Refactoring plans, Files, Symbols, Commits, Ownership, Doc drift.
+- Not here: Chat and semantic search (they need a model provider or an embedder), Repowise's MCP server,
+  hooks and agent setup. `repowise init` runs with every agent switch off (`pod/sync.sh`), so no
+  `CLAUDE.md`, `AGENTS.md`, hooks or MCP entries are written anywhere.
+- Search is full-text only: the pod has no vector store (below).
+
+## Configure
+
+The pod reads two variables from the project's real `.env` (gitignored; `ab deploy` copies it into the
+deploy):
+
+```
+POD_REPOS=https://github.com/<you>/<repo-a>.git,https://github.com/<you>/<repo-b>.git
+POD_REFRESH_MINUTES=30
+```
+
+- `POD_REPOS`: https:// git URLs, comma-separated. No credentials in the URL, no ssh or file URLs (refused).
+  Each clone is named after the URL's last part; two URLs with the same name are refused. Private repos
+  are not supported.
+- `POD_REFRESH_MINUTES` (default 30): how often it fetches and re-indexes what changed.
+- A repo removed from `POD_REPOS` stays in the dashboard until you remove it from the volume
+  (`podman exec <container> repowise workspace remove <name>` from `/data/workspace`, then delete the
+  clone).
+
+## Deploy
+
+`ab deploy` deploys a registered project's root, and a project's root may not sit inside another
+project's grant. So deploy from a clone of this repo outside every grant, on the host:
+
+```
+git clone <this repo's remote> ~/pods/repowise-pod
+cd ~/pods/repowise-pod
+$EDITOR .env                                   # the two variables above, chmod 600
+ab project add repowise-pod ~/pods/repowise-pod --preset build --deploy-port 3737
+ab deploy repowise-pod --check
+ab deploy repowise-pod
+```
+
+Then open <http://127.0.0.1:3737>. The first index takes a few minutes per repository; the dashboard
+answers once it is done (`podman logs` shows the progress). Updating the pod: pull into that clone,
+`ab deploy repowise-pod` again (it shows the diff and asks).
+
+The port is published on the host's 127.0.0.1 only, never on the LAN: the pages show code, comments and
+names that agents wrote, rendered by a web app. To change the port, edit `compose.yaml` and the project's
+`deploy_ports` together.
+
+## How it is built
+
+- `Containerfile`: Debian's Python 3.11 on the Node 24 image; every Python package pinned by hash
+  (`requirements.txt`, installed with `--no-deps`); the web UI bundle downloaded at build time and checked
+  against a sha256 (Repowise publishes none, so it was taken by hand); `tini` as PID 1.
+- `pod/run.sh`: seeds the UI into `$HOME/.repowise/web` (so `repowise serve` never downloads one), syncs,
+  then serves on 127.0.0.1 inside the container; `socat` carries container port 8080 to the UI. The UI's
+  own server forwards every API call, so the API is never exposed and needs no key.
+- `pod/sync.sh`: clone or fetch each repo (the clones follow the remote's default branch, force pushes
+  included), then `repowise init` the first time and `repowise update --workspace` after.
+- `pod/patch_repowise.py`: see "No vector store".
+- Telemetry is off (`REPOWISE_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, `REPOWISE_OFFLINE`). The container still
+  has the deploy's normal egress, which the sync needs; the browser fetches contributors' avatars from
+  avatars.githubusercontent.com.
+
+## No vector store
+
+LanceDB, Repowise's vector store, ships x86-64 wheels that need AVX2. On a CPU without it even
+`import lancedb` dies with "Illegal instruction", which nothing can catch, and `repowise init` always
+opens that store. So the image does not install lancedb (nor `pyarrow`, `overrides`, `deprecation` and
+the two `lance-namespace` packages, which only it needs), and `pod/patch_repowise.py` makes
+`build_vector_store` return None under `REPOWISE_POD_NO_VECTORS=1`, which the image sets. Repowise treats
+None as "embedding off for this run" and a missing lancedb as "no vector index". The patch refuses to run
+against any Repowise version but the pinned one, or if the lines it changes have moved.
+
+## Bumping Repowise
+
+1. `pip-compile --generate-hashes --strip-extras --allow-unsafe` on `repowise==<new>`, then drop the same
+   six packages (the header of `requirements.txt` lists them).
+2. Re-read `build_vector_store` in the new source and update `pod/patch_repowise.py` (its `VERSION` and
+   lines).
+3. Download the new `repowise-web.tar.gz`, take its sha256, and set `REPOWISE_VERSION` and `WEB_SHA256`
+   in the `Containerfile`.
+4. Run the tests (below), then redeploy.
+
+## Tests
+
+```
+bash tests/run.sh                    # offline: patch, sync (fake repowise), UI seeding, pins, compose contract
+REPOWISE_SITE=<site-packages> bash tests/run.sh       # also patch a real Repowise install
+REPOWISE_BIN=<venv>/bin REPOWISE_WEB=<extracted UI> bash tests/e2e.sh   # real Repowise, fixture repos
+```
+
+`tests/run.sh` checks `compose.yaml` against agentbox's deploy contract when agentbox's checkout is next
+to this one (or at `AGENTBOX_DIR`). The image itself is built only by `ab deploy`, on the host.
+
+## License
+
+Repowise is AGPL-3.0; this repo only builds an image from its published packages and release bundle and
+patches one function at build time. It is for your own machine.

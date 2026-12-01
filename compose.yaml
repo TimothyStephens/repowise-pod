@@ -1,0 +1,14 @@
+# Live stack, deployed on the host with `ab deploy` from a reviewed commit (README, "Deploy").
+# The dashboard is published on the host's 127.0.0.1 only: what it shows comes from code agents wrote, so it
+# is not offered to the LAN. The index and clones live in the named volume (<project>_data).
+services:
+  repowise:
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:3737:8080"
+    volumes:
+      - data:/data
+    restart: always
+volumes:
+  data:

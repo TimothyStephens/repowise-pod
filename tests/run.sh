@@ -1,0 +1,194 @@
+#!/bin/bash
+# Offline tests: the patch, the sync round (fake repowise, local git remotes behind https:// names), the UI
+# seeding, the pins, and the compose file against agentbox's deploy contract when agentbox is next door.
+#
+#   bash tests/run.sh               all offline tests
+#   REPOWISE_SITE=<site-packages> bash tests/run.sh
+#                                   also patch a real Repowise 0.62.0 install (a scratch copy of it)
+#
+# A test that cannot run is reported as SKIP and the run is not green (exit 3).
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+PASS=0 FAIL=0 SKIP=0
+
+ok()   { PASS=$((PASS + 1)); printf 'ok    %s\n' "$1"; }
+bad()  { FAIL=$((FAIL + 1)); printf 'FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/      /'; }
+skip() { SKIP=$((SKIP + 1)); printf 'SKIP  %s (%s)\n' "$1" "$2"; }
+check() { # check NAME COMMAND...: pass when the command succeeds
+  local name="$1" out; shift
+  if out=$("$@" 2>&1); then ok "$name"; else bad "$name" "$out"; fi
+}
+refuses() { # refuses NAME CODE COMMAND...: pass when the command exits with CODE
+  local name="$1" code="$2" out rc; shift 2
+  out=$("$@" 2>&1); rc=$?
+  if [ "$rc" = "$code" ]; then ok "$name"; else bad "$name" "exit $rc, wanted $code: $out"; fi
+}
+
+# --- patch_repowise.py ---------------------------------------------------------------------------------
+PATCH="$HERE/pod/patch_repowise.py"
+fake_site() { # fake_site DIR VERSION: a site-packages holding only the lines the patch looks for
+  mkdir -p "$1/repowise/cli/providers" "$1/repowise-$2.dist-info"
+  python3 - "$1/repowise/cli/providers/vector_store.py" "$PATCH" <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("p", sys.argv[2]); p = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(p)
+open(sys.argv[1], "w").write("def build_vector_store(repo_path, embedder):\n" + p.OLD + "\n        return None\n")
+EOF
+}
+fake_site "$WORK/site" 0.62.0
+check "patch: applies to 0.62.0" python3 "$PATCH" "$WORK/site"
+check "patch: the vector store is skipped only under REPOWISE_POD_NO_VECTORS=1" \
+  grep -q 'os.environ.get("REPOWISE_POD_NO_VECTORS") == "1"' "$WORK/site/repowise/cli/providers/vector_store.py"
+check "patch: a second run leaves it as it is" bash -c "python3 '$PATCH' '$WORK/site' | grep -q 'already patched'"
+fake_site "$WORK/site-new" 0.63.0
+refuses "patch: refuses another Repowise version" 1 python3 "$PATCH" "$WORK/site-new"
+fake_site "$WORK/site-changed" 0.62.0
+printf 'changed upstream\n' > "$WORK/site-changed/repowise/cli/providers/vector_store.py"
+refuses "patch: refuses when the patched lines changed" 1 python3 "$PATCH" "$WORK/site-changed"
+fake_site "$WORK/site-lance" 0.62.0
+mkdir "$WORK/site-lance/lancedb"
+refuses "patch: refuses an install with lancedb in it" 1 python3 "$PATCH" "$WORK/site-lance"
+if [ -n "${REPOWISE_SITE:-}" ] && [ -f "$REPOWISE_SITE/repowise/cli/providers/vector_store.py" ]; then
+  mkdir -p "$WORK/real/repowise/cli/providers"
+  cp -r "$REPOWISE_SITE"/repowise-*.dist-info "$WORK/real/"
+  cp "$REPOWISE_SITE/repowise/cli/providers/vector_store.py" "$WORK/real/repowise/cli/providers/"
+  check "patch: applies to the real 0.62.0 file" python3 "$PATCH" "$WORK/real"
+  check "patch: the real file still compiles" python3 -m py_compile "$WORK/real/repowise/cli/providers/vector_store.py"
+else
+  skip "patch: the real 0.62.0 file" "set REPOWISE_SITE to a Repowise 0.62.0 site-packages"
+fi
+
+# --- sync.sh -------------------------------------------------------------------------------------------
+# Remotes are local repos; git rewrites https://git.test/ to them (url.insteadOf), so sync.sh runs unchanged.
+REMOTES="$WORK/remotes"
+mkdir -p "$REMOTES" "$WORK/bin"
+export GIT_CONFIG_GLOBAL="$WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global url."file://$REMOTES/".insteadOf "https://git.test/"
+git config --global user.name test && git config --global user.email test@example.invalid
+git config --global init.defaultBranch main
+new_remote() {
+  git init -q "$REMOTES/$1" && git -C "$REMOTES/$1" commit -q --allow-empty -m "first $1"
+}
+# alpha.git is reached as .../alpha.git, beta and gamma without the suffix: the name drops it either way.
+new_remote alpha.git; new_remote beta; new_remote gamma
+# A fake repowise: records its arguments, and on init writes the workspace file the way Repowise does.
+cat > "$WORK/bin/repowise" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_LOG"
+if [ "$1" = init ]; then
+  { echo "version: 1"; echo "repos:"; for d in */; do echo "- path: ${d%/}"; done; } > .repowise-workspace.yaml
+  for d in */; do mkdir -p "$d/.repowise"; done
+elif [ "$1" = workspace ] && [ "$2" = add ]; then
+  echo "- path: $3" >> .repowise-workspace.yaml
+fi
+EOF
+chmod +x "$WORK/bin/repowise"
+export FAKE_LOG="$WORK/fake.log" REPOWISE="$WORK/bin/repowise"
+sync() { POD_DATA="$WORK/data" POD_REPOS="$1" bash "$HERE/pod/sync.sh"; }
+WS="$WORK/data/workspace"
+
+check "sync: the first round clones every repo" sync "https://git.test/alpha.git, https://git.test/beta"
+check "sync: clones are named after the URL" test -d "$WS/alpha/.git" -a -d "$WS/beta/.git"
+check "sync: the first index is one workspace init with no agent setup" \
+  grep -qx "init . --yes --no-prose --all --no-claude-md --no-agents --no-codex --no-hook --no-distill-hook --no-editor-setup --no-save-key --no-onboarding" "$FAKE_LOG"
+git -C "$REMOTES/alpha.git" commit -q --allow-empty -m "second alpha"
+: > "$FAKE_LOG"
+check "sync: a later round succeeds" sync "https://git.test/alpha.git,https://git.test/beta"
+check "sync: a later round fast-forwards to the remote" \
+  test "$(git -C "$WS/alpha" rev-parse HEAD)" = "$(git -C "$REMOTES/alpha.git" rev-parse HEAD)"
+check "sync: Repowise's own files survive the reset" test -d "$WS/alpha/.repowise"
+check "sync: a later round updates the workspace" grep -qx "update --workspace" "$FAKE_LOG"
+check "sync: a later round does not init again" bash -c "! grep -q '^init' '$FAKE_LOG'"
+: > "$FAKE_LOG"
+check "sync: a repo added to POD_REPOS is cloned" sync "https://git.test/alpha.git,https://git.test/beta,https://git.test/gamma"
+check "sync: and added to the workspace, saving no key" grep -qx "workspace add gamma --no-save-key" "$FAKE_LOG"
+git -C "$REMOTES/beta" commit -q --allow-empty -m "rewritten" --amend
+check "sync: a force-pushed remote is followed" sync "https://git.test/alpha.git,https://git.test/beta,https://git.test/gamma"
+check "sync: the clone now matches the rewritten remote" \
+  test "$(git -C "$WS/beta" rev-parse HEAD)" = "$(git -C "$REMOTES/beta" rev-parse HEAD)"
+
+before=$(ls "$WS")
+for bad_url in "http://git.test/alpha.git" "ssh://git.test/alpha.git" "git@github.com:x/alpha.git" \
+               "file:///etc" "https://user:secret@git.test/alpha.git" "https://git.test/alpha.git?x=1" \
+               "https://git.test/" "https://git.test/../.."; do
+  refuses "sync: refuses '$bad_url'" 2 sync "$bad_url"
+done
+refuses "sync: refuses two URLs that clone into one name" 2 sync "https://git.test/alpha.git,https://other.test/alpha"
+refuses "sync: refuses an empty POD_REPOS" 2 sync " , "
+check "sync: a refused round touches nothing" test "$(ls "$WS")" = "$before"
+git -C "$WS/gamma" remote set-url origin "https://git.test/alpha.git"
+: > "$FAKE_LOG"
+refuses "sync: a clone of another URL fails the round" 1 sync "https://git.test/alpha.git,https://git.test/gamma"
+check "sync: and the other repos still sync and index" grep -qx "update --workspace" "$FAKE_LOG"
+
+# --- run.sh: seeding the UI ----------------------------------------------------------------------------
+mkdir -p "$WORK/opt/web" && echo 0.62.0 > "$WORK/opt/web/.version" && echo "// ui" > "$WORK/opt/web/server.js"
+seed() { HOME="$WORK/home" POD_OPT="$WORK/opt" POD_RUN_SOURCED=1 bash -c ". '$HERE/pod/run.sh'; seed_ui"; }
+check "run: the UI is copied into HOME's cache" seed
+check "run: with serve's version marker" test "$(cat "$WORK/home/.repowise/web/.version")" = 0.62.0
+echo keep > "$WORK/home/.repowise/web/marker"
+seed >/dev/null 2>&1
+check "run: an up-to-date cache is left alone" test -f "$WORK/home/.repowise/web/marker"
+echo 0.61.0 > "$WORK/home/.repowise/web/.version"
+seed >/dev/null 2>&1
+check "run: a cache of another version is replaced" test ! -f "$WORK/home/.repowise/web/marker"
+refuses "run: refuses a POD_REFRESH_MINUTES that is not whole minutes" 2 \
+  env POD_REFRESH_MINUTES=0.5 HOME="$WORK/home" POD_OPT="$WORK/opt" POD_DATA="$WORK/data" bash "$HERE/pod/run.sh"
+
+# --- pins ----------------------------------------------------------------------------------------------
+REQ="$HERE/requirements.txt"
+version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$HERE/pod/patch_repowise.py")
+check "pins: the Containerfile builds the Repowise version the patch is for" \
+  grep -qx "ARG REPOWISE_VERSION=$version" "$HERE/Containerfile"
+check "pins: the UI bundle has a sha256" grep -qE '^ARG WEB_SHA256=[0-9a-f]{64}$' "$HERE/Containerfile"
+if [ -f "$REQ" ]; then
+  check "pins: requirements.txt installs that Repowise" grep -qx "repowise==$version \\\\" "$REQ"
+  check "pins: every requirement is pinned with a hash" python3 - "$REQ" <<'EOF'
+import re, sys
+text = open(sys.argv[1]).read().replace("\\\n", " ")
+reqs = [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+bad = [l.split()[0] for l in reqs if not re.match(r"^[A-Za-z0-9._-]+==\S+ ", l) or "--hash=sha256:" not in l]
+sys.exit(f"unpinned or unhashed: {bad}" if bad else 0)
+EOF
+  check "pins: lancedb is not installed" bash -c "! grep -qiE '^(lancedb|pylance|lance-namespace)==' '$REQ'"
+else
+  bad "pins: requirements.txt exists" "missing"
+fi
+
+# --- compose.yaml against agentbox's deploy contract ---------------------------------------------------
+AB="${AGENTBOX_DIR:-$HERE/../agentbox}"
+if [ -f "$AB/agentbox/deploycheck.py" ] && python3 -c "import yaml" 2>/dev/null; then
+  check "compose: passes agentbox's deploy contract (port 3737 listed, no LAN address)" python3 - "$AB" "$HERE" <<'EOF'
+import importlib.util, json, os, subprocess, sys, yaml
+spec = importlib.util.spec_from_file_location("deploycheck", os.path.join(sys.argv[1], "agentbox", "deploycheck.py"))
+dc = importlib.util.module_from_spec(spec); spec.loader.exec_module(dc)
+root = sys.argv[2]
+doc = yaml.safe_load(open(os.path.join(root, "compose.yaml")))
+tracked = subprocess.run(["git", "-C", root, "ls-files"], capture_output=True, text=True).stdout.split()
+ctx = {"compose": "compose.yaml", "lan_addr": "", "ports": [3737], "binds": [], "external": [], "root": root}
+try:
+    r = dc.check(doc, ctx, tracked)
+except TypeError:
+    sys.exit("deploycheck.check() takes other arguments now; update this test")
+print(r.text())
+sys.exit(1 if r.failed else 0)
+EOF
+else
+  skip "compose: agentbox's deploy contract" "needs agentbox at $AB and PyYAML"
+fi
+check "compose: published on the host's 127.0.0.1 only" grep -qE '^\s+- "127\.0\.0\.1:[0-9]+:8080"$' "$HERE/compose.yaml"
+
+# --- shell ---------------------------------------------------------------------------------------------
+for f in pod/run.sh pod/sync.sh tests/run.sh; do check "shell: $f parses" bash -n "$HERE/$f"; done
+if command -v shellcheck >/dev/null; then
+  check "shell: shellcheck is clean" shellcheck "$HERE/pod/run.sh" "$HERE/pod/sync.sh" "$HERE/tests/run.sh" "$HERE/tests/e2e.sh"
+else
+  skip "shell: shellcheck" "not installed"
+fi
+
+printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$SKIP" -eq 0 ] || exit 3
