@@ -74,13 +74,18 @@ new_remote() {
 }
 # alpha.git is reached as .../alpha.git, beta and gamma without the suffix: the name drops it either way.
 new_remote alpha.git; new_remote beta; new_remote gamma
-# A fake repowise: records its arguments, and on init writes the workspace file the way Repowise does.
+# A fake repowise: records its arguments (and where it ran), and on init does what Repowise 0.62.0 does:
+# over two or more repos it writes the workspace file, over one it indexes that repo in place and writes none.
 cat > "$WORK/bin/repowise" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
+printf '%s %s\n' "$(basename "$PWD")" "$1" >> "$FAKE_LOG.cwd"
 if [ "$1" = init ]; then
-  { echo "version: 1"; echo "repos:"; for d in */; do echo "- path: ${d%/}"; done; } > .repowise-workspace.yaml
-  for d in */; do mkdir -p "$d/.repowise"; done
+  set -- */
+  for d in "$@"; do mkdir -p "$d/.repowise" && : > "$d/.repowise/wiki.db"; done
+  if [ "$#" -gt 1 ]; then
+    { echo "version: 1"; echo "repos:"; for d in "$@"; do echo "- path: ${d%/}"; done; } > .repowise-workspace.yaml
+  fi
 elif [ "$1" = workspace ] && [ "$2" = add ]; then
   echo "- path: $3" >> .repowise-workspace.yaml
 fi
@@ -90,8 +95,22 @@ export FAKE_LOG="$WORK/fake.log" REPOWISE="$WORK/bin/repowise"
 sync() { POD_DATA="$WORK/data" POD_REPOS="$1" bash "$HERE/pod/sync.sh"; }
 WS="$WORK/data/workspace"
 
+# One repo: indexed in place, then updated in place.
+check "sync: one repo is indexed" sync "https://git.test/alpha.git"
+check "sync: one repo gets no workspace file" test ! -f "$WS/.repowise-workspace.yaml" -a -f "$WS/alpha/.repowise/wiki.db"
+: > "$FAKE_LOG"; : > "$FAKE_LOG.cwd"
+git -C "$REMOTES/alpha.git" commit -q --allow-empty -m "alpha again"
+check "sync: a later round with one repo succeeds" sync "https://git.test/alpha.git"
+check "sync: one repo is updated where it is, not initialised again" \
+  test "$(cat "$FAKE_LOG.cwd")" = "alpha update"
+serve_dir() { POD_DATA="$WORK/data" POD_RUN_SOURCED=1 bash -c ". '$HERE/pod/run.sh'; serve_dir"; }
+check "run: with one repo, serve runs in its clone" test "$(serve_dir)" = "$WS/alpha"
+# A second repo: the next init builds the workspace.
 check "sync: the first round clones every repo" sync "https://git.test/alpha.git, https://git.test/beta"
+check "sync: each clone gets a config with every agent-facing file off" \
+  bash -c "grep -qx '  claude_md: false' '$WS/beta/.repowise/config.yaml' && grep -qx 'editor_setup: false' '$WS/beta/.repowise/config.yaml'"
 check "sync: clones are named after the URL" test -d "$WS/alpha/.git" -a -d "$WS/beta/.git"
+check "run: with a workspace, serve runs in the workspace" test "$(serve_dir)" = "$WS"
 check "sync: the first index is one workspace init with no agent setup" \
   grep -qx "init . --yes --no-prose --all --no-claude-md --no-agents --no-codex --no-hook --no-distill-hook --no-editor-setup --no-save-key --no-onboarding" "$FAKE_LOG"
 git -C "$REMOTES/alpha.git" commit -q --allow-empty -m "second alpha"
@@ -116,6 +135,7 @@ for bad_url in "http://git.test/alpha.git" "ssh://git.test/alpha.git" "git@githu
                "https://git.test/" "https://git.test/../.."; do
   refuses "sync: refuses '$bad_url'" 2 sync "$bad_url"
 done
+refuses "sync: refuses a repo named packages (serve would build it)" 2 sync "https://git.test/packages.git"
 refuses "sync: refuses two URLs that clone into one name" 2 sync "https://git.test/alpha.git,https://other.test/alpha"
 refuses "sync: refuses an empty POD_REPOS" 2 sync " , "
 check "sync: a refused round touches nothing" test "$(ls "$WS")" = "$before"

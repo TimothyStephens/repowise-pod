@@ -30,6 +30,24 @@ seed_ui() {
   fi
 }
 
+# serve_dir -> where serve must run: the workspace, or with a single repo (no workspace file) that repo's
+# clone, where its index is.
+serve_dir() {
+  local d found=()
+  if [ -f "$WS/.repowise-workspace.yaml" ]; then
+    printf '%s' "$WS"
+    return
+  fi
+  for d in "$WS"/*/.repowise/wiki.db; do
+    [ -f "$d" ] && found+=("${d%/.repowise/wiki.db}")
+  done
+  if [ "${#found[@]}" -eq 1 ]; then
+    printf '%s' "${found[0]}"
+  else
+    printf '%s' "$WS"
+  fi
+}
+
 refresh_loop() {
   while sleep "$((REFRESH * 60))"; do
     "$OPT/sync.sh" || log "sync failed; the dashboard keeps the last index"
@@ -44,14 +62,16 @@ main() {
   mkdir -p "$HOME" "$WS"
   seed_ui
   if ! "$OPT/sync.sh"; then
-    [ -f "$WS/.repowise-workspace.yaml" ] || { log "the first sync failed and there is no index yet"; exit 1; }
+    [ "$(serve_dir)" != "$WS" ] || [ -f "$WS/.repowise-workspace.yaml" ] \
+      || { log "the first sync failed and there is no index yet"; exit 1; }
     log "sync failed; serving the last index"
   fi
   refresh_loop &
   socat "TCP-LISTEN:$PORT,fork,reuseaddr" TCP:127.0.0.1:3000 &
-  # From the workspace: serve shows the workspace in its cwd. It also builds a `packages/web` it finds in a
-  # PARENT of its cwd; the parents here are $DATA and /, which hold none.
-  cd "$WS"
+  # serve shows the workspace (or the one repo) in its cwd. It also builds a `packages/web` it finds in a
+  # PARENT of its cwd: the parents here are the workspace, $DATA and /, and sync.sh refuses a clone named
+  # `packages`. A repo added later turns the index into a workspace: restart the pod (README).
+  cd "$(serve_dir)"
   exec "$RW" serve --no-open --host 127.0.0.1 --port 7337 --ui-port 3000
 }
 

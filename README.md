@@ -32,6 +32,11 @@ POD_REFRESH_MINUTES=30
   Each clone is named after the URL's last part; two URLs with the same name are refused. Private repos
   are not supported.
 - `POD_REFRESH_MINUTES` (default 30): how often it fetches and re-indexes what changed.
+- With a single repo Repowise makes no workspace: the repo is indexed in place and the dashboard serves it
+  from there. Adding a second repo later turns the index into a workspace on the next sync; restart the pod
+  (`podman restart <container>`) so the dashboard serves the workspace.
+- A clone may not be named `packages` (refused): `repowise serve` builds and runs a `packages/web` it finds
+  in a parent of its directory.
 - A repo removed from `POD_REPOS` stays in the dashboard until you remove it from the volume
   (`podman exec <container> repowise workspace remove <name>` from `/data/workspace`, then delete the
   clone).

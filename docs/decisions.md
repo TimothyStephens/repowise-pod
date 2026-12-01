@@ -62,3 +62,25 @@
 - **What:** the two variables are documented in the README instead of an example file.
 - **Why:** the sandbox this repo was written in denies writing any `.env*` path; the file was left for the
   user to add if wanted, rather than worked around under another name.
+
+## 1 Dec 2026: one repo is indexed in place; no clone named `packages`
+
+- **What:** with one repo and no workspace file, `sync.sh` runs `repowise update` inside that clone, and
+  `run.sh` serves from it; with two or more, the workspace. `sync.sh` refuses a clone named `packages`.
+- **Why:** the end-to-end test found that `repowise init .` over a folder holding one repo indexes that repo
+  in place and writes no `.repowise-workspace.yaml`, so every sync re-ran a full init and serve, started in
+  the workspace folder, found no index. Serving from inside the clone makes the workspace folder a parent of
+  serve's directory, where `_find_local_web` would build `packages/web`; hence the refusal. Going from one
+  repo to two needs a pod restart for serve to show the workspace: supervising and restarting serve was more
+  machinery than a once-only manual step.
+
+## 1 Dec 2026: every clone gets an agent-off config before Repowise touches it
+
+- **What:** `sync.sh` writes `.repowise/config.yaml` (editor_setup false, every `editor_files.*` false,
+  onboarding, distill commands and hooks off) into a clone that has none, and sets
+  `REPOWISE_SKIP_EDITOR_SETUP=1`.
+- **Why:** `repowise workspace add` has no `--no-claude-md`; the end-to-end test saw it write
+  `.claude/CLAUDE.md` into the added repo. init's switches write the same keys, so seeding them first makes
+  init, add and update agree. tests/e2e.sh checks after every round that git sees nothing new in a clone but
+  `.repowise/` and that no CLAUDE.md, AGENTS.md, .claude, .codex, .mcp.json, .cursor or .vscode exists
+  under the data dir or HOME.

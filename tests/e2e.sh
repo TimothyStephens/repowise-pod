@@ -63,24 +63,46 @@ agent_files() { # nothing an agent would load, in the clones or in HOME
   [ -z "$found" ] || { echo "$found"; return 1; }
 }
 
-if sync "https://git.test/alpha"; then ok "e2e: the first sync indexes"; else bad "e2e: the first sync indexes" "$(cat "$WORK/sync.log")"; fi
-check "e2e: a workspace file and an index exist" test -f "$WS/.repowise-workspace.yaml" -a -f "$WS/alpha/.repowise/wiki.db"
+round() { # round NAME URLS: one sync, reported
+  if sync "$2"; then ok "e2e: $1"; else bad "e2e: $1" "$(cat "$WORK/sync.log")"; fi
+}
+commit_alpha() {
+  printf '\ndef f%s(texts):\n    return sum(count(t) for t in texts)\n' "$1" >> "$WORK/remotes/alpha/src/alpha/core.py"
+  git -C "$WORK/remotes/alpha" commit -q -am "f$1"
+}
+at_head() { # at_head FILE: the file records alpha's checked-out commit
+  grep -q "$(git -C "$WS/alpha" rev-parse HEAD)" "$1"
+}
+both_clean() { only_repowise "$WS/alpha" && only_repowise "$WS/beta" && { [ ! -d "$WS/gamma" ] || only_repowise "$WS/gamma"; }; }
+
+# 1. One repo: Repowise indexes it in place, with no workspace file.
+round "one repo is indexed" "https://git.test/alpha"
+check "e2e: its index is in the clone, with no workspace file" \
+  test -f "$WS/alpha/.repowise/wiki.db" -a ! -f "$WS/.repowise-workspace.yaml"
 check "e2e: no vector store was made" test ! -e "$WS/alpha/.repowise/lancedb"
 check "e2e: init left the clone's files alone" only_repowise "$WS/alpha"
 check "e2e: nothing agent-facing was written" agent_files
-
-printf '\ndef total(texts):\n    return sum(count(t) for t in texts)\n' >> "$WORK/remotes/alpha/src/alpha/core.py"
-git -C "$WORK/remotes/alpha" commit -q -am "total"
-if sync "https://git.test/alpha,https://git.test/beta"; then ok "e2e: a sync with a new commit and a new repo"
-else bad "e2e: a sync with a new commit and a new repo" "$(cat "$WORK/sync.log")"; fi
+# 2. A new commit: updated in place.
+commit_alpha 2
+round "one repo with a new commit is updated" "https://git.test/alpha"
 check "e2e: the new commit is checked out" \
   test "$(git -C "$WS/alpha" rev-parse HEAD)" = "$(git -C "$WORK/remotes/alpha" rev-parse HEAD)"
-check "e2e: the new repo joined the workspace" grep -qE '^- path: beta$' "$WS/.repowise-workspace.yaml"
-check "e2e: the new repo was indexed" test -f "$WS/beta/.repowise/wiki.db"
-check "e2e: workspace add and update left the clones' files alone" \
-  bash -c "$(declare -f only_repowise); only_repowise '$WS/alpha' && only_repowise '$WS/beta'"
+check "e2e: the in-place index is at the new commit" at_head "$WS/alpha/.repowise/state.json"
+check "e2e: update left the clone's files alone" only_repowise "$WS/alpha"
+# 3. A second repo: the next init builds the workspace.
+round "a second repo makes a workspace" "https://git.test/alpha,https://git.test/beta"
+check "e2e: both repos are in the workspace" \
+  bash -c "grep -qE '^- path: alpha$' '$WS/.repowise-workspace.yaml' && grep -qE '^- path: beta$' '$WS/.repowise-workspace.yaml'"
+check "e2e: the second repo was indexed" test -f "$WS/beta/.repowise/wiki.db"
+# 4. A third repo and a new commit: workspace add, then update --workspace.
+fixture gamma
+commit_alpha 4
+round "a third repo and a new commit" "https://git.test/alpha,https://git.test/beta,https://git.test/gamma"
+check "e2e: the third repo joined the workspace" grep -qE '^- path: gamma$' "$WS/.repowise-workspace.yaml"
+check "e2e: the third repo was indexed" test -f "$WS/gamma/.repowise/wiki.db"
+check "e2e: the workspace index is at the new commit" at_head "$WS/.repowise-workspace.yaml"
+check "e2e: workspace init, add and update left the clones' files alone" both_clean
 check "e2e: still nothing agent-facing" agent_files
-check "e2e: the index is at the new commit" grep -q "$(git -C "$WS/alpha" rev-parse HEAD)" "$WS/.repowise-workspace.yaml"
 
 # serve from the workspace, as run.sh does (without socat: the UI port is reached directly)
 API=$((20000 + RANDOM % 20000)); UI=$((API + 1))
@@ -91,8 +113,8 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 check "e2e: the API answers" curl -sf "http://127.0.0.1:$API/health"
-check "e2e: the API lists both repos" bash -c \
-  "curl -sf http://127.0.0.1:$API/api/repos | python3 -c 'import json,sys; n={r[\"name\"] for r in json.load(sys.stdin)}; sys.exit(0 if {\"alpha\",\"beta\"} <= n else n)'"
+check "e2e: the API lists all three repos" bash -c \
+  "curl -sf http://127.0.0.1:$API/api/repos | python3 -c 'import json,sys; n={r[\"name\"] for r in json.load(sys.stdin)}; sys.exit(0 if {\"alpha\",\"beta\",\"gamma\"} <= n else n)'"
 check "e2e: the UI answers" curl -sf -o /dev/null "http://127.0.0.1:$UI/"
 check "e2e: the UI forwards API calls itself" curl -sf -o /dev/null "http://127.0.0.1:$UI/api/repos"
 check "e2e: serve downloaded no UI" bash -c "! grep -q 'Downloading web UI' '$WORK/serve.log'"

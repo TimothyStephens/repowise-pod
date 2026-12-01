@@ -40,7 +40,8 @@ ENV PATH=/opt/repowise/venv/bin:$PATH \
     REPOWISE_TELEMETRY_DISABLED=1 \
     DO_NOT_TRACK=1 \
     REPOWISE_OFFLINE=1 \
-    REPOWISE_NO_OPEN=1
+    REPOWISE_NO_OPEN=1 \
+    REPOWISE_SKIP_EDITOR_SETUP=1
 EXPOSE 8080
 # tini -g: signals go to the whole process group (serve, its Node UI, socat, the refresh loop), and it
 # reaps them; without it a stopped serve left its Node child running.
