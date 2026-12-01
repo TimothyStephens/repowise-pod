@@ -60,8 +60,9 @@
 ## 30 Nov 2026: no `.env.example`
 
 - **What:** the two variables are documented in the README instead of an example file.
-- **Why:** the sandbox this repo was written in denies writing any `.env*` path; the file was left for the
-  user to add if wanted, rather than worked around under another name.
+- **Why:** the coding agent's permission settings deny writing `.env*` paths (a Claude Code deny rule, not
+  agentbox's masking, which leaves `.env.example` visible); the file was left for the user to add if wanted,
+  rather than written under another name.
 
 ## 1 Dec 2026: one repo is indexed in place; no clone named `packages`
 
