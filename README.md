@@ -58,8 +58,11 @@ cd ~/pods/repowise-pod
 $EDITOR .env                                   # the two variables above, chmod 600
 ab project add repowise-pod ~/pods/repowise-pod --preset build --deploy-port 3737
 ab deploy repowise-pod --check
-ab deploy repowise-pod
+ab deploy repowise-pod --lan <this host's LAN address>:3737   # first deploy only
 ```
+
+`ab deploy` needs this host's LAN address on every project's first deploy and stores it; the pod still
+publishes on 127.0.0.1 only, because `compose.yaml` names that address and the deploy keeps it.
 
 Then open <http://127.0.0.1:3737>. The first index takes a few minutes per repository; the dashboard
 answers once it is done (`podman logs` shows the progress). Updating the pod: pull into that clone,
