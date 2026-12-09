@@ -136,15 +136,14 @@
   into a different directory name (the clone name is the repo's alias in the dashboard and in the README's
   removal command; a renamed folder would surprise more than a refusal that names the cause).
 
-## 9 Dec 2026: the base image is pinned by tag, not by digest
+## 9 Dec 2026: the base image is pinned by digest
 
-- **What:** the `Containerfile` builds `FROM docker.io/library/node:24-bookworm-slim`, a tag, while the Python
-  packages and the UI bundle are pinned by hash.
-- **Why:** a digest has to be taken from the registry, and the session that wrote this could not reach Docker Hub
-  (its proxy refused registry-1.docker.io and auth.docker.io, 403); a digest copied from anywhere else would be
-  unverified. The apt packages installed on top (python3, git, tini) are not pinned either, so a digest alone
-  would not make the image reproducible. Every image change goes through a reviewed `ab deploy`. To pin it, on
-  the host: `podman pull docker.io/library/node:24-bookworm-slim`, then
-  `podman image inspect docker.io/library/node:24-bookworm-slim --format '{{index .RepoDigests 0}}'`, and put
-  `@sha256:...` after the tag. Rejected: an unverified digest; a `BASE_DIGEST` build argument like agentbox's
+- **What:** the `Containerfile` builds `FROM docker.io/library/node:24-bookworm-slim@sha256:115c0283...7d27b8`;
+  `tests/run.sh` checks the line has a digest.
+- **Why:** with the Python packages and the UI bundle pinned by hash, the base was the one input that could change
+  under a redeploy unseen. The digest was taken on the host on 9 Dec 2026 (`podman pull`, then `podman image
+  inspect --format '{{index .RepoDigests 0}}'`); the sandbox could not reach Docker Hub. The apt packages
+  installed on top (python3, git, tini) are still unpinned, so the image is not fully reproducible. The tag stays
+  in the line so a reader sees what the digest is. To bump: pull the tag on the host, take the new digest the
+  same way, replace it, rebuild with `ab deploy`. Rejected: a `BASE_DIGEST` build argument like agentbox's
   Makefile (`ab deploy` builds with the compose file's defaults, so it would stay unset).

@@ -299,6 +299,8 @@ for v in DO_NOT_TRACK=1 REPOWISE_TELEMETRY_DISABLED=1 REPOWISE_OFFLINE=1 LITELLM
   check "telemetry: the image sets $v" grep -qE "^\s+$v( \\\\)?\$" "$HERE/Containerfile"
 done
 check "pins: the UI bundle has a sha256" grep -qE '^ARG WEB_SHA256=[0-9a-f]{64}$' "$HERE/Containerfile"
+check "pins: the base image is pinned by digest" \
+  grep -qxE 'FROM docker\.io/library/node:24-bookworm-slim@sha256:[0-9a-f]{64}' "$HERE/Containerfile"
 if [ -f "$REQ" ]; then
   check "pins: requirements.txt installs that Repowise" grep -qx "repowise==$version \\\\" "$REQ"
   check "pins: every requirement is pinned with a hash" python3 - "$REQ" <<'EOF'

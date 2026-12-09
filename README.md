@@ -71,7 +71,7 @@ names that agents wrote, rendered by a web app. To change the port, edit `compos
 
 ## How it is built
 
-- `Containerfile`: Debian's Python 3.11 on the Node 24 image; every Python package pinned by hash
+- `Containerfile`: Debian's Python 3.11 on the Node 24 image (pinned by digest); every Python package pinned by hash
   (`requirements.txt`, installed with `--no-deps`); the web UI bundle downloaded at build time and checked
   against a sha256 (Repowise publishes none, so it was taken by hand); `tini` as PID 1.
 - `pod/run.sh`: seeds the UI into `$HOME/.repowise/web` (so `repowise serve` never downloads one), syncs
