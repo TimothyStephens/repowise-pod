@@ -29,7 +29,7 @@ POD_REFRESH_MINUTES=30
 ```
 
 - `POD_REPOS`: https:// git URLs, separated by commas or spaces. No credentials in the URL, no ssh or file URLs (refused).
-  Each clone is named after the URL's last part; two URLs with the same name are refused. Private repos
+  Each clone is named after the URL's last part; two URLs whose names match ignoring case are refused (Repowise lowercases them). Private repos
   are not supported.
 - `POD_REFRESH_MINUTES` (default 30, whole minutes): how often it fetches and re-indexes what changed.
 - With a single repo Repowise makes no workspace: the repo is indexed in place and the dashboard serves it

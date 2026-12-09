@@ -133,7 +133,7 @@ sync_repo() {
 
 main() {
   local raw url name failed=0
-  declare -A seen=()
+  declare -A seen=() lower=()
   local names=()
   raw="${POD_REPOS:-}"
   raw="${raw//,/ }"
@@ -144,10 +144,12 @@ main() {
   mkdir -p "$WS"
   for url in $raw; do
     name=$(repo_name "$url") || return 2
-    if [ -n "${seen[$name]:-}" ]; then
-      log "refused: $url and ${seen[$name]} would both clone into $name"
+    # Repowise keys workspace repos by the lowercased name: Alpha and alpha would collide there.
+    if [ -n "${lower[${name,,}]:-}" ]; then
+      log "refused: $url and ${lower[${name,,}]} would both be the workspace repo ${name,,}"
       return 2
     fi
+    lower[${name,,}]="$url"
     seen[$name]="$url"
     names+=("$name")
   done

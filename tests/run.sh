@@ -182,6 +182,7 @@ out=$(sync "https://x-access-token:ghp_secret123@git.test/alpha.git" 2>&1)
 check "sync: a refused URL's credentials are not logged" \
   bash -c "grep -q 'refused:' <<<\"\$1\" && ! grep -q ghp_secret123 <<<\"\$1\"" _ "$out"
 refuses "sync: refuses two URLs that clone into one name" 2 sync "https://git.test/alpha.git,https://other.test/alpha"
+refuses "sync: refuses two names that differ only in case (Repowise lowercases aliases)" 2 sync "https://git.test/alpha.git,https://other.test/Alpha"
 refuses "sync: refuses an empty POD_REPOS" 2 sync " , "
 check "sync: a refused round touches nothing" test "$(ls "$WS")" = "$before"
 git -C "$WS/gamma" remote set-url origin "https://git.test/alpha.git"
