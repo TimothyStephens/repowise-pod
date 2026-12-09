@@ -42,9 +42,10 @@ POD_REFRESH_MINUTES=30
   in a parent of its directory.
 - Nor `build`, `dist`, `target`, `vendor`, `coverage`, `htmlcov`, `venv`, `node_modules` or `site-packages`
   (refused): Repowise's workspace scan skips folders with those names, so the repo would never be indexed.
-- A repo removed from `POD_REPOS` stays in the dashboard until you remove it from the volume
-  (`podman exec <container> repowise workspace remove <name>` from `/data/workspace`, then delete the
-  clone).
+- A repo removed from `POD_REPOS` stays in the dashboard until you remove it from the volume:
+  `podman exec -w /data/workspace <container> repowise workspace remove <alias>`, where the alias is the
+  clone's name in lower case (`repowise workspace list` shows it), then delete the clone
+  (`podman exec <container> rm -rf /data/workspace/<name>`).
 
 ## Deploy
 
@@ -108,7 +109,11 @@ against any Repowise version but the pinned one, or if the lines it changes have
    lines).
 3. Download the new `repowise-web.tar.gz`, take its sha256, and set `REPOWISE_VERSION` and `WEB_SHA256`
    in the `Containerfile`.
-4. Run the tests (below), then redeploy.
+4. Re-audit telemetry and phone-home in the new source and UI bundle (what was checked, and where, is in
+   `docs/decisions.md`, "every telemetry and phone-home switch off, audited"); add any new switch to the
+   `Containerfile` and to the list `tests/run.sh` checks.
+5. Re-read `_SCAN_SKIP_DIRS` in `repowise/core/workspace/scanner.py`: `pod/sync.sh` refuses those names.
+6. Run the tests (below), then redeploy. `tests/e2e.sh` takes the version from `pod/patch_repowise.py`.
 
 ## Tests
 

@@ -32,7 +32,8 @@ export REPOWISE_POD_NO_VECTORS=1 REPOWISE_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 RE
 export GIT_CONFIG_GLOBAL="$WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$HOME" "$WORK/opt"
 # The UI the way the image has it, seeded into HOME by run.sh's own function.
-cp -a "$WEB" "$WORK/opt/web" && echo 0.62.0 > "$WORK/opt/web/.version"
+VERSION=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$HERE/pod/patch_repowise.py")
+cp -a "$WEB" "$WORK/opt/web" && echo "$VERSION" > "$WORK/opt/web/.version"
 POD_OPT="$WORK/opt" POD_RUN_SOURCED=1 bash -c ". '$HERE/pod/run.sh'; seed_ui" 2>/dev/null
 git config --global url."file://$WORK/remotes/".insteadOf "https://git.test/"
 git config --global user.name test && git config --global user.email test@example.invalid
@@ -54,14 +55,17 @@ fixture() { # fixture NAME: a small Python package with two commits
 fixture alpha; fixture beta
 sync() { POD_DATA="$WORK/data" POD_REPOS="$1" bash "$HERE/pod/sync.sh" > "$WORK/sync.log" 2>&1; }
 WS="$WORK/data/workspace"
-only_repowise() { # only_repowise DIR: git sees nothing new in the clone but .repowise/
-  local s; s=$(git -C "$1" status --porcelain --untracked-files=all | grep -v '^?? .repowise/' || true)
+only_repowise() { # only_repowise DIR: git sees nothing new in the clone but .repowise/, ignored files included
+  # (Repowise lists the files it writes in .git/info/exclude, which hides them from a plain status).
+  local s; s=$(git -C "$1" status --porcelain --untracked-files=all --ignored | grep -vE '^(\?\?|!!) \.repowise/' || true)
   [ -z "$s" ] || { echo "$s"; return 1; }
 }
-agent_files() { # nothing an agent would load, in the clones or in HOME
+agent_files() { # nothing an agent would load, in the clones or in HOME (the files Repowise's agent targets write)
   local found
-  found=$(cd "$WORK" && find data home \( -name CLAUDE.md -o -name AGENTS.md -o -name .claude -o -name .codex \
-          -o -name .mcp.json -o -name .cursor -o -name .vscode \) -print 2>/dev/null)
+  found=$(cd "$WORK" && find data home \( -name CLAUDE.md -o -name AGENTS.md -o -name .claude -o -name .claude.json \
+          -o -name .codex -o -name .mcp.json -o -name .cursor -o -name .vscode -o -name .kiro \
+          -o -name copilot-instructions.md -o -name opencode.json -o -name opencode.jsonc -o -name opencode \
+          -o -name .hermes -o -name .codeium \) -print 2>/dev/null)
   [ -z "$found" ] || { echo "$found"; return 1; }
 }
 
@@ -91,11 +95,14 @@ check "e2e: the new commit is checked out" \
   test "$(git -C "$WS/alpha" rev-parse HEAD)" = "$(git -C "$WORK/remotes/alpha" rev-parse HEAD)"
 check "e2e: the in-place index is at the new commit" at_head "$WS/alpha/.repowise/state.json"
 check "e2e: update left the clone's files alone" only_repowise "$WS/alpha"
+check "e2e: update wrote nothing agent-facing" agent_files
 # 3. A second repo: the next init builds the workspace.
 round "a second repo makes a workspace" "https://git.test/alpha,https://git.test/beta"
 check "e2e: both repos are in the workspace" \
   bash -c "grep -qE '^- path: alpha$' '$WS/.repowise-workspace.yaml' && grep -qE '^- path: beta$' '$WS/.repowise-workspace.yaml'"
 check "e2e: the second repo was indexed" test -f "$WS/beta/.repowise/wiki.db"
+check "e2e: workspace init left the clones' files alone" both_clean
+check "e2e: and wrote nothing agent-facing" agent_files
 # 4. A third repo and a new commit: workspace add, then update --workspace.
 fixture gamma
 commit_alpha 4
@@ -103,10 +110,10 @@ round "a third repo and a new commit" "https://git.test/alpha,https://git.test/b
 check "e2e: the third repo joined the workspace" grep -qE '^- path: gamma$' "$WS/.repowise-workspace.yaml"
 check "e2e: the third repo was indexed" test -f "$WS/gamma/.repowise/wiki.db"
 check "e2e: the workspace index is at the new commit" at_head "$WS/.repowise-workspace.yaml"
-check "e2e: workspace init, add and update left the clones' files alone" both_clean
+check "e2e: workspace add and update left the clones' files alone" both_clean
 check "e2e: still nothing agent-facing" agent_files
 
-# serve from the workspace, as run.sh does (without socat: the UI port is reached directly)
+# serve from the workspace, as run.sh does: the UI port is reached directly, then through the host guard
 API=$((20000 + RANDOM % 20000)); UI=$((API + 1))
 (cd "$WS" && setsid repowise serve --no-open --host 127.0.0.1 --port "$API" --ui-port "$UI" > "$WORK/serve.log" 2>&1) &
 SERVE_PID=$!

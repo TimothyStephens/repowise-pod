@@ -83,8 +83,9 @@
 - **Why:** `repowise workspace add` has no `--no-claude-md`; the end-to-end test saw it write
   `.claude/CLAUDE.md` into the added repo. init's switches write the same keys, so seeding them first makes
   init, add and update agree. tests/e2e.sh checks after every round that git sees nothing new in a clone but
-  `.repowise/` and that no CLAUDE.md, AGENTS.md, .claude, .codex, .mcp.json, .cursor or .vscode exists
-  under the data dir or HOME.
+  `.repowise/`, files hidden by `.git/info/exclude` included, and that none of the files Repowise's agent
+  targets write (CLAUDE.md, AGENTS.md, .claude, .claude.json, .codex, .mcp.json, .cursor, .vscode, .kiro,
+  copilot-instructions.md, opencode.json(c), opencode, .hermes, .codeium) exists under the data dir or HOME.
 
 ## 1 Dec 2026: every telemetry and phone-home switch off, audited
 
@@ -134,3 +135,16 @@
   round ran a full init. Names starting with `.` or `_` are already refused by the name rule. Rejected: cloning
   into a different directory name (the clone name is the repo's alias in the dashboard and in the README's
   removal command; a renamed folder would surprise more than a refusal that names the cause).
+
+## 9 Dec 2026: the base image is pinned by tag, not by digest
+
+- **What:** the `Containerfile` builds `FROM docker.io/library/node:24-bookworm-slim`, a tag, while the Python
+  packages and the UI bundle are pinned by hash.
+- **Why:** a digest has to be taken from the registry, and the session that wrote this could not reach Docker Hub
+  (its proxy refused registry-1.docker.io and auth.docker.io, 403); a digest copied from anywhere else would be
+  unverified. The apt packages installed on top (python3, git, tini) are not pinned either, so a digest alone
+  would not make the image reproducible. Every image change goes through a reviewed `ab deploy`. To pin it, on
+  the host: `podman pull docker.io/library/node:24-bookworm-slim`, then
+  `podman image inspect docker.io/library/node:24-bookworm-slim --format '{{index .RepoDigests 0}}'`, and put
+  `@sha256:...` after the tag. Rejected: an unverified digest; a `BASE_DIGEST` build argument like agentbox's
+  Makefile (`ab deploy` builds with the compose file's defaults, so it would stay unset).

@@ -1,5 +1,6 @@
 # Repowise's local dashboard, built offline-ready: pinned Python packages (hashes), the patched indexer,
 # and the web UI bundle checked against its sha256 so `repowise serve` never downloads it.
+# A tag, not a digest: see docs/decisions.md, "9 Dec 2026: the base image is pinned by tag, not by digest".
 FROM docker.io/library/node:24-bookworm-slim
 
 # Debian bookworm's python3 is 3.11 (Repowise needs >= 3.11); node is the image's (the UI needs >= 20).
