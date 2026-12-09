@@ -39,7 +39,7 @@
   (`serve_cmd/_web_assets.py::_download_web`), and Repowise publishes none. The sha256 was taken on 30 Nov
   2026 from the v0.62.0 release asset (39,167,811 bytes).
 
-## 30 Nov 2026: loopback inside, socat to the published port, 127.0.0.1 outside
+## 30 Nov 2026: loopback inside, socat to the published port, 127.0.0.1 outside (socat replaced 9 Dec)
 
 - **What:** `repowise serve --host 127.0.0.1`; socat forwards container port 8080 to the UI on 3000;
   compose publishes 127.0.0.1:3737 on the host.
@@ -112,3 +112,15 @@
   (the 9 Dec review reproduced both); a tracked config or workspace file would override the agent-off config and
   the pod's workspace. Rejected: filtering the variables (an open list) or deleting the files after checkout
   (the next `reset --hard` restores them).
+
+## 9 Dec 2026: a host guard, not socat, in front of the dashboard
+
+- **What:** `pod/hostguard.py` replaces socat between the published port and the UI: it refuses (403) a request
+  whose Host is not 127.0.0.1, localhost or [::1], or whose Origin (when sent) is not one of those, and sends
+  every request upstream with `Connection: close` so each is checked.
+- **Why:** the 9 Dec review showed the UI forwards every `/api/*` request to a keyless API whose CORS default is
+  `*` (`server/app.py::_cors_settings`), and nothing checks Host: any website open in the browser could read
+  the indexed code and call write routes (provider base URL, delete repo, resync), and a rebound name could do
+  it same-origin. Rejected: only setting `REPOWISE_CORS_ORIGINS` (ties the image to the published port, which
+  `compose.yaml` sets, and does nothing against rebinding); an API key (the UI would need it, and it would sit
+  in the page).

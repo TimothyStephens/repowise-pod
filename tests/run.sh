@@ -205,6 +205,12 @@ check "run: a cache of another version is replaced" test ! -f "$WORK/home/.repow
 refuses "run: refuses a POD_REFRESH_MINUTES that is not whole minutes" 2 \
   env POD_REFRESH_MINUTES=0.5 HOME="$WORK/home" POD_OPT="$WORK/opt" POD_DATA="$WORK/data" bash "$HERE/pod/run.sh"
 
+# --- hostguard.py: only loopback-addressed browser requests reach the dashboard -----------------------
+check "hostguard: loopback Host and Origin only, one request per connection (tests/test_hostguard.py)" \
+  python3 -I "$HERE/tests/test_hostguard.py"
+check "run: the published port goes through the host guard, not socat" \
+  bash -c "grep -q 'hostguard.py\" --listen' '$HERE/pod/run.sh' && ! grep -qE '^[^#]*socat' '$HERE/pod/run.sh' '$HERE/Containerfile'"
+
 # --- pins ----------------------------------------------------------------------------------------------
 REQ="$HERE/requirements.txt"
 version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$HERE/pod/patch_repowise.py")

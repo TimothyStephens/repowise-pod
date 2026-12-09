@@ -119,6 +119,17 @@ check "e2e: the API lists all three repos" bash -c \
   "curl -sf http://127.0.0.1:$API/api/repos | python3 -c 'import json,sys; n={r[\"name\"] for r in json.load(sys.stdin)}; sys.exit(0 if {\"alpha\",\"beta\",\"gamma\"} <= n else n)'"
 check "e2e: the UI answers" curl -sf -o /dev/null "http://127.0.0.1:$UI/"
 check "e2e: the UI forwards API calls itself" curl -sf -o /dev/null "http://127.0.0.1:$UI/api/repos"
+GUARD=$((UI + 1))
+python3 -I "$HERE/pod/hostguard.py" --listen "127.0.0.1:$GUARD" --upstream "127.0.0.1:$UI" &
+GUARD_PID=$!
+for _ in $(seq 1 50); do curl -sf -o /dev/null "http://127.0.0.1:$GUARD/" 2>/dev/null && break; sleep 0.2; done
+check "e2e: the dashboard answers through the host guard" curl -sf -o /dev/null "http://127.0.0.1:$GUARD/"
+check "e2e: and its API, forwarded by the UI" curl -sf -o /dev/null "http://127.0.0.1:$GUARD/api/repos"
+check "e2e: a rebound Host is refused by the guard" \
+  bash -c "test \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: rebind.evil.example' http://127.0.0.1:$GUARD/api/repos)\" = 403"
+check "e2e: a cross-origin request is refused by the guard" \
+  bash -c "test \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' http://127.0.0.1:$GUARD/api/repos)\" = 403"
+kill "$GUARD_PID" 2>/dev/null
 check "e2e: serve downloaded no UI" bash -c "! grep -q 'Downloading web UI' '$WORK/serve.log'"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

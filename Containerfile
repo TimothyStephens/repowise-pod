@@ -4,7 +4,7 @@ FROM docker.io/library/node:24-bookworm-slim
 
 # Debian bookworm's python3 is 3.11 (Repowise needs >= 3.11); node is the image's (the UI needs >= 20).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv git ca-certificates curl tini socat \
+ && apt-get install -y --no-install-recommends python3 python3-venv git ca-certificates curl tini \
  && rm -rf /var/lib/apt/lists/*
 
 # --no-deps so the hash-pinned list is exactly what runs; lancedb and the packages only it needs are left out.
@@ -28,7 +28,7 @@ RUN curl -fsSL --retry 5 -o /tmp/web.tar.gz \
  && echo "${REPOWISE_VERSION}" > /opt/repowise/web/.version \
  && rm /tmp/web.tar.gz
 
-COPY pod/run.sh pod/sync.sh /opt/repowise/
+COPY pod/run.sh pod/sync.sh pod/hostguard.py /opt/repowise/
 
 # HOME is on the data volume: Repowise keeps a cache key and its copy of the UI there.
 # Telemetry and phone-home off: see docs/decisions.md, "1 Dec 2026: every telemetry and phone-home switch off, audited".
@@ -48,6 +48,6 @@ ENV PATH=/opt/repowise/venv/bin:$PATH \
     HF_HUB_DISABLE_TELEMETRY=1 \
     HF_HUB_OFFLINE=1
 EXPOSE 8080
-# tini -g signals and reaps the whole group (serve, its Node UI, socat, the refresh loop).
+# tini -g signals and reaps the whole group (serve, its Node UI, the host guard, the refresh loop).
 # See docs/decisions.md, "30 Nov 2026: serve runs from the workspace, under tini".
 ENTRYPOINT ["tini", "-g", "--", "/opt/repowise/run.sh"]

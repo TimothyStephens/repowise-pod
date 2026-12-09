@@ -72,8 +72,12 @@ names that agents wrote, rendered by a web app. To change the port, edit `compos
   (`requirements.txt`, installed with `--no-deps`); the web UI bundle downloaded at build time and checked
   against a sha256 (Repowise publishes none, so it was taken by hand); `tini` as PID 1.
 - `pod/run.sh`: seeds the UI into `$HOME/.repowise/web` (so `repowise serve` never downloads one), syncs
-  (then again every `POD_REFRESH_MINUTES`), and serves on 127.0.0.1 inside the container; `socat` carries container port 8080 to the UI. The UI's
-  own server forwards every API call, so the API is never exposed and needs no key.
+  (then again every `POD_REFRESH_MINUTES`), and serves on 127.0.0.1 inside the container.
+- `pod/hostguard.py`: carries container port 8080 to the UI. The UI's own server forwards every API call
+  (`/api/*`) to the API, which has no key, so anything that reaches the port can read and change the
+  dashboard; the guard lets through only requests whose Host, and Origin when sent, is 127.0.0.1, localhost
+  or [::1]. That stops another website open in your browser (cross-origin requests carry its Origin) and
+  DNS rebinding (the hostile name is in the Host). Each request goes upstream on its own connection.
 - `pod/sync.sh`: clone or fetch each repo (the clones follow the remote's default branch, force pushes
   included) and give each a Repowise config with every agent-facing file off; then `repowise init` the
   first time, and after that `repowise update` in the one clone, or `repowise workspace add` for a new
