@@ -160,6 +160,13 @@ for bad_url in "http://git.test/alpha.git" "ssh://git.test/alpha.git" "git@githu
   refuses "sync: refuses '$bad_url'" 2 sync "$bad_url"
 done
 refuses "sync: refuses a repo named packages (serve would build it)" 2 sync "https://git.test/packages.git"
+# Repowise's workspace scan skips these names (core/workspace/scanner.py, _SCAN_SKIP_DIRS): never indexed.
+for skipped in build dist target vendor coverage htmlcov venv node_modules site-packages; do
+  refuses "sync: refuses a repo named $skipped (Repowise's scan skips it)" 2 sync "https://git.test/$skipped.git"
+done
+out=$(sync "https://x-access-token:ghp_secret123@git.test/alpha.git" 2>&1)
+check "sync: a refused URL's credentials are not logged" \
+  bash -c "grep -q 'refused:' <<<\"\$1\" && ! grep -q ghp_secret123 <<<\"\$1\"" _ "$out"
 refuses "sync: refuses two URLs that clone into one name" 2 sync "https://git.test/alpha.git,https://other.test/alpha"
 refuses "sync: refuses an empty POD_REPOS" 2 sync " , "
 check "sync: a refused round touches nothing" test "$(ls "$WS")" = "$before"
@@ -190,6 +197,13 @@ out=$(sync "https://git.test/alpha.git,https://git.test/beta" 2>&1); rc=$?
 mv "$REMOTES/beta.gone" "$REMOTES/beta"
 check "sync: a failed fetch fails the round (exit 1)" test "$rc" = 1
 check "sync: and names the repo" grep -q "failed: beta" <<<"$out"
+# Clones that fail while there is no workspace yet: the round after a failed clone updates the one indexed
+# repo in place (init would index the same single clone again).
+rm -rf "$WORK/data"; : > "$FAKE_LOG"
+check "sync: a lone repo is indexed" sync "https://git.test/alpha.git"
+: > "$FAKE_LOG"; : > "$FAKE_LOG.cwd"
+refuses "sync: a second repo that fails to clone fails the round" 1 sync "https://git.test/alpha.git,https://git.test/missing"
+check "sync: and the cloned one is updated in place, not initialised again" test "$(cat "$FAKE_LOG.cwd")" = "alpha update"
 
 # --- run.sh: seeding the UI ----------------------------------------------------------------------------
 mkdir -p "$WORK/opt/web" && echo 0.62.0 > "$WORK/opt/web/.version" && echo "// ui" > "$WORK/opt/web/server.js"

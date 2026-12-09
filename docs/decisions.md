@@ -124,3 +124,13 @@
   it same-origin. Rejected: only setting `REPOWISE_CORS_ORIGINS` (ties the image to the published port, which
   `compose.yaml` sets, and does nothing against rebinding); an API key (the UI would need it, and it would sit
   in the page).
+
+## 9 Dec 2026: clone names Repowise's workspace scan skips are refused
+
+- **What:** `sync.sh` refuses (exit 2, before any clone) a URL whose clone would be named `build`, `dist`,
+  `target`, `vendor`, `coverage`, `htmlcov`, `venv`, `node_modules` or `site-packages`.
+- **Why:** `repowise init .` finds repos with `core/workspace/scanner.py::scan_for_repos`, which never descends
+  into those names (`_SCAN_SKIP_DIRS`, 0.62.0): such a clone was never indexed, no error said so, and every
+  round ran a full init. Names starting with `.` or `_` are already refused by the name rule. Rejected: cloning
+  into a different directory name (the clone name is the repo's alias in the dashboard and in the README's
+  removal command; a renamed folder would surprise more than a refusal that names the cause).

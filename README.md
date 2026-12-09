@@ -40,6 +40,8 @@ POD_REFRESH_MINUTES=30
   starts tracking them, its clone stays at the last commit and every sync reports it as failed.
 - A clone may not be named `packages` (refused): `repowise serve` builds and runs a `packages/web` it finds
   in a parent of its directory.
+- Nor `build`, `dist`, `target`, `vendor`, `coverage`, `htmlcov`, `venv`, `node_modules` or `site-packages`
+  (refused): Repowise's workspace scan skips folders with those names, so the repo would never be indexed.
 - A repo removed from `POD_REPOS` stays in the dashboard until you remove it from the volume
   (`podman exec <container> repowise workspace remove <name>` from `/data/workspace`, then delete the
   clone).

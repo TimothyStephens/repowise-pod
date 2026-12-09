@@ -7,7 +7,7 @@
 #   file:// or ssh. Each clone is named after the URL's last path part (minus .git).
 #   POD_DATA (default /data), REPOWISE (default: repowise on PATH).
 # Exit: 0 when every repo synced and the index ran; 2 when refused before any clone (a bad URL, two URLs with
-#   one name, a clone named `packages`, an empty POD_REPOS); 1 when a repo failed to clone or fetch or is a
+#   one name, a clone named `packages` or a name Repowise's workspace scan skips, an empty POD_REPOS); 1 when a repo failed to clone or fetch or is a
 #   clone of another URL, tracks Repowise's own files, or could not be added to the workspace (the others still
 #   sync and index); a failing repowise command's status otherwise.
 # A repo removed from POD_REPOS stays in the workspace until you remove it by hand (README).
@@ -53,7 +53,8 @@ YAML
 repo_name() {
   local url="$1" name
   if ! [[ "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]+$ ]]; then
-    log "refused: '$url' is not a plain https:// URL (no credentials, query or other scheme)"
+    # The credentials part is cut from the message: the container log keeps it, and restarts repeat it.
+    log "refused: '$(sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1***@#' <<<"$url")' is not a plain https:// URL (no credentials, query or other scheme)"
     return 2
   fi
   name="${url%/}"; name="${name##*/}"; name="${name%.git}"
@@ -67,6 +68,13 @@ repo_name() {
     log "refused: '$url' would clone into 'packages', which repowise serve would build and run"
     return 2
   fi
+  # `init .` never descends into these names (core/workspace/scanner.py, _SCAN_SKIP_DIRS): such a clone would
+  # never be indexed, and every round would init again.
+  case "$name" in
+    build|dist|target|vendor|coverage|htmlcov|venv|node_modules|site-packages)
+      log "refused: '$url' would clone into '$name', a name Repowise's workspace scan skips"
+      return 2 ;;
+  esac
   printf '%s' "$name"
 }
 
@@ -161,11 +169,14 @@ main() {
     fi
   done
   # `init .` over one repo indexes it in place with no workspace file; a second repo makes the next init build one.
+  # It counts the clones it finds, not POD_REPOS: one that failed to clone does not make a workspace.
   # See docs/decisions.md, "1 Dec 2026: one repo is indexed in place; no clone named `packages`".
-  if [ ! -f .repowise-workspace.yaml ] && [ "${#names[@]}" -eq 1 ] && indexed "${names[0]}"; then
-    (cd "${names[0]}" && "$RW" update)
+  local clones=()
+  for name in */.git; do [ -d "$name" ] && clones+=("${name%/.git}"); done
+  if [ ! -f .repowise-workspace.yaml ] && [ "${#clones[@]}" -eq 1 ] && indexed "${clones[0]}"; then
+    (cd "${clones[0]}" && "$RW" update)
   elif [ ! -f .repowise-workspace.yaml ]; then
-    log "first index of ${#names[@]} repos (minutes per repo)"
+    log "first index of ${#clones[@]} repos (minutes per repo)"
     "$RW" init . --yes --no-prose --all "${NO_AGENT_SETUP[@]}"
   else
     for name in "${synced[@]}"; do
