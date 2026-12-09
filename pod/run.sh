@@ -29,9 +29,11 @@ seed_ui() {
   have=$(cat "$HOME/.repowise/web/.version" 2>/dev/null || true)
   if [ "$want" != "$have" ] || [ ! -f "$HOME/.repowise/web/server.js" ]; then
     log "installing the web UI $want into $HOME/.repowise/web"
-    rm -rf "$HOME/.repowise/web"
+    # Copied beside it and renamed: a copy cut short must never pass the server.js + .version check.
+    rm -rf "$HOME/.repowise/web" "$HOME/.repowise/web.new"
     mkdir -p "$HOME/.repowise"
-    cp -a "$OPT/web" "$HOME/.repowise/web"
+    cp -a "$OPT/web" "$HOME/.repowise/web.new"
+    mv "$HOME/.repowise/web.new" "$HOME/.repowise/web"
   fi
 }
 

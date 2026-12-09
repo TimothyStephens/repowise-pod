@@ -56,7 +56,21 @@ if [ -n "${REPOWISE_SITE:-}" ] && [ -f "$REPOWISE_SITE/repowise/cli/providers/ve
   mkdir -p "$WORK/real/repowise/cli/providers"
   cp -r "$REPOWISE_SITE"/repowise-*.dist-info "$WORK/real/"
   cp "$REPOWISE_SITE/repowise/cli/providers/vector_store.py" "$WORK/real/repowise/cli/providers/"
-  check "patch: applies to the real 0.62.0 file" python3 "$PATCH" "$WORK/real"
+  # The site may be patched already (the image's is): undo NEW, and prove the result is the file the wheel
+  # installed by the sha256 in its RECORD, so the patch is tested against upstream, not against itself.
+  check "patch: the real file, unpatched, is the one the 0.62.0 wheel installed" python3 - "$PATCH" "$WORK/real" <<'EOF'
+import base64, glob, hashlib, importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("p", sys.argv[1]); p = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(p)
+path = os.path.join(sys.argv[2], p.TARGET)
+text = open(path, encoding="utf-8").read().replace(p.NEW, p.OLD)
+open(path, "w", encoding="utf-8").write(text)
+record = open(glob.glob(os.path.join(sys.argv[2], "repowise-*.dist-info", "RECORD"))[0]).read().splitlines()
+want = next(line.split(",")[1] for line in record if line.startswith(p.TARGET.replace(os.sep, "/") + ","))
+have = "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).rstrip(b"=").decode()
+sys.exit(0 if have == want else f"{p.TARGET}: {have}, the wheel's RECORD says {want}")
+EOF
+  check "patch: applies to the real 0.62.0 file" bash -c "python3 '$PATCH' '$WORK/real' | grep -q '^patch_repowise: patched '"
   check "patch: the real file still compiles" python3 -m py_compile "$WORK/real/repowise/cli/providers/vector_store.py"
 else
   skip "patch: the real 0.62.0 file" "set REPOWISE_SITE to a Repowise 0.62.0 site-packages"
@@ -216,8 +230,57 @@ check "run: an up-to-date cache is left alone" test -f "$WORK/home/.repowise/web
 echo 0.61.0 > "$WORK/home/.repowise/web/.version"
 seed >/dev/null 2>&1
 check "run: a cache of another version is replaced" test ! -f "$WORK/home/.repowise/web/marker"
+# A copy cut short (here: a cp that copies server.js and .version, then fails) is not trusted next time.
+echo "// chunk" > "$WORK/opt/web/chunk.js"
+mkdir -p "$WORK/cutcp"
+cat > "$WORK/cutcp/cp" <<'EOF2'
+#!/bin/bash
+dst="${*: -1}"; src="${*: -2:1}"
+mkdir -p "$dst" && command -p cp "$src/server.js" "$src/.version" "$dst/"
+exit 1
+EOF2
+chmod +x "$WORK/cutcp/cp"
+rm -rf "$WORK/home/.repowise/web"
+PATH="$WORK/cutcp:$PATH" seed >/dev/null 2>&1
+seed >/dev/null 2>&1
+check "run: a UI copy cut short is done again, not trusted" test -f "$WORK/home/.repowise/web/chunk.js"
 refuses "run: refuses a POD_REFRESH_MINUTES that is not whole minutes" 2 \
   env POD_REFRESH_MINUTES=0.5 HOME="$WORK/home" POD_OPT="$WORK/opt" POD_DATA="$WORK/data" bash "$HERE/pod/run.sh"
+
+# --- run.sh main: first-sync gate and the serve launch ---------------------------------------------------
+# Fakes: sync.sh exits $FAKE_SYNC_RC; hostguard.py and `repowise serve` record their arguments (serve also its
+# directory, after waiting for the guard's record); `sleep` fails, so the refresh loop ends at once.
+MAIN="$WORK/main"
+mkdir -p "$MAIN/opt/web" "$MAIN/bin"
+cp "$WORK/opt/web/.version" "$WORK/opt/web/server.js" "$MAIN/opt/web/"
+cat > "$MAIN/opt/sync.sh" <<'EOF2'
+#!/bin/bash
+exit "${FAKE_SYNC_RC:-0}"
+EOF2
+printf 'import sys\nopen(sys.argv[0] + ".args", "w").write(" ".join(sys.argv[1:]))\n' > "$MAIN/opt/hostguard.py"
+printf '#!/bin/sh\nexit 1\n' > "$MAIN/bin/sleep"
+cat > "$MAIN/bin/repowise" <<'EOF2'
+#!/bin/bash
+for _ in $(seq 1 50); do [ -f "$POD_OPT/hostguard.py.args" ] && break; /bin/sleep 0.1; done
+printf '%s\n%s\n' "$PWD" "$*" > "$POD_OPT/serve.args"
+EOF2
+chmod +x "$MAIN/opt/sync.sh" "$MAIN/bin/sleep" "$MAIN/bin/repowise"
+run_main() { # run_main SYNC_RC: run.sh's main with the fakes, in a fresh state; prints nothing
+  rm -f "$MAIN/opt/serve.args" "$MAIN/opt/hostguard.py.args"
+  FAKE_SYNC_RC="$1" PATH="$MAIN/bin:$PATH" HOME="$MAIN/data/home" POD_OPT="$MAIN/opt" POD_DATA="$MAIN/data" \
+    REPOWISE="$MAIN/bin/repowise" POD_REFRESH_MINUTES=1 bash "$HERE/pod/run.sh" >/dev/null 2>&1
+}
+refuses "run: a failed first sync with no index yet exits 1" 1 run_main 1
+check "run: and serves nothing" test ! -e "$MAIN/opt/serve.args"
+mkdir -p "$MAIN/data/workspace" && echo "version: 1" > "$MAIN/data/workspace/.repowise-workspace.yaml"
+check "run: after a sync, serve runs" run_main 0
+check "run: in the workspace" test "$(sed -n 1p "$MAIN/opt/serve.args")" = "$MAIN/data/workspace"
+check "run: on loopback, API 7337 and UI 3000" \
+  test "$(sed -n 2p "$MAIN/opt/serve.args")" = "serve --no-open --host 127.0.0.1 --port 7337 --ui-port 3000"
+check "run: the host guard carries POD_PORT to the UI" \
+  test "$(cat "$MAIN/opt/hostguard.py.args")" = "--listen 0.0.0.0:8080 --upstream 127.0.0.1:3000"
+check "run: a failed sync with an index still serves it" run_main 1
+check "run: the last index" test "$(sed -n 1p "$MAIN/opt/serve.args")" = "$MAIN/data/workspace"
 
 # --- hostguard.py: only loopback-addressed browser requests reach the dashboard -----------------------
 check "hostguard: loopback Host and Origin only, one request per connection (tests/test_hostguard.py)" \
