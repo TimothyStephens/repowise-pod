@@ -75,20 +75,27 @@ new_remote() {
 }
 # alpha.git is reached as .../alpha.git, beta and gamma without the suffix: the name drops it either way.
 new_remote alpha.git; new_remote beta; new_remote gamma
-# A fake repowise: records its arguments (and where it ran), and on init does what Repowise 0.62.0 does:
-# over two or more repos it writes the workspace file, over one it indexes that repo in place and writes none.
+# A fake repowise: records its arguments (and where it ran), and does what Repowise 0.62.0 does on the points
+# sync.sh relies on: init over two or more repos writes the workspace file (with yaml.dump, which quotes names
+# such as '2048'), over one it indexes that repo in place; a finished init or update records last_sync_commit
+# in the repo's .repowise/state.json (only then is a repo indexed).
 cat > "$WORK/bin/repowise" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
 printf '%s %s\n' "$(basename "$PWD")" "$1" >> "$FAKE_LOG.cwd"
+indexed() { mkdir -p "$1/.repowise" && : > "$1/.repowise/wiki.db" && \
+  printf '{"last_sync_commit": "%s"}\n' "$(git -C "$1" rev-parse HEAD)" > "$1/.repowise/state.json"; }
 if [ "$1" = init ]; then
   set -- */
-  for d in "$@"; do mkdir -p "$d/.repowise" && : > "$d/.repowise/wiki.db"; done
+  for d in "$@"; do indexed "${d%/}"; done
   if [ "$#" -gt 1 ]; then
-    { echo "version: 1"; echo "repos:"; for d in "$@"; do echo "- path: ${d%/}"; done; } > .repowise-workspace.yaml
+    python3 -c 'import sys, yaml; print(yaml.dump({"version": 1, "repos": [{"path": p} for p in sys.argv[1:]]}))' \
+      "${@%/}" > .repowise-workspace.yaml
   fi
 elif [ "$1" = workspace ] && [ "$2" = add ]; then
-  echo "- path: $3" >> .repowise-workspace.yaml
+  if grep -qE "^- path: '?$3'?\$" .repowise-workspace.yaml; then echo "Error: Alias '$3' already exists" >&2; exit 1; fi
+  indexed "$3"
+  python3 -c 'import sys, yaml; d = yaml.safe_load(open(".repowise-workspace.yaml")); d["repos"].append({"path": sys.argv[1]}); open(".repowise-workspace.yaml", "w").write(yaml.dump(d))' "$3"
 fi
 EOF
 chmod +x "$WORK/bin/repowise"
@@ -99,6 +106,8 @@ WS="$WORK/data/workspace"
 # One repo: indexed in place, then updated in place.
 check "sync: one repo is indexed" sync "https://git.test/alpha.git"
 check "sync: one repo gets no workspace file" test ! -f "$WS/.repowise-workspace.yaml" -a -f "$WS/alpha/.repowise/wiki.db"
+check "scripts: pod/run.sh and pod/sync.sh are committed executable (the image runs them directly)" \
+  bash -c "test \"\$(git -C '$HERE' ls-files -s pod/run.sh pod/sync.sh | cut -c1-6 | sort -u)\" = 100755"
 : > "$FAKE_LOG"; : > "$FAKE_LOG.cwd"
 git -C "$REMOTES/alpha.git" commit -q --allow-empty -m "alpha again"
 check "sync: a later round with one repo succeeds" sync "https://git.test/alpha.git"
@@ -106,6 +115,14 @@ check "sync: one repo is updated where it is, not initialised again" \
   test "$(cat "$FAKE_LOG.cwd")" = "alpha update"
 serve_dir() { POD_DATA="$WORK/data" POD_RUN_SOURCED=1 bash -c ". '$HERE/pod/run.sh'; serve_dir"; }
 check "run: with one repo, serve runs in its clone" test "$(serve_dir)" = "$WS/alpha"
+# An index cut short (wiki.db but no finished sync) is not served and is redone by init, not updated.
+rm "$WS/alpha/.repowise/state.json"
+check "run: an unfinished index is not served" test "$(serve_dir)" = "$WS"
+: > "$FAKE_LOG"; : > "$FAKE_LOG.cwd"
+check "sync: an unfinished single-repo index is redone" sync "https://git.test/alpha.git"
+check "sync: by init, not update" grep -q "^init . " "$FAKE_LOG"
+check "sync: keeping the agent-off config" test -f "$WS/alpha/.repowise/config.yaml"
+check "run: and the finished index is served again" test "$(serve_dir)" = "$WS/alpha"
 # A second repo: the next init builds the workspace.
 check "sync: the first round clones every repo" sync "https://git.test/alpha.git, https://git.test/beta"
 check "sync: each clone gets a config with every agent-facing file off" \
@@ -125,6 +142,12 @@ check "sync: a later round does not init again" bash -c "! grep -q '^init' '$FAK
 : > "$FAKE_LOG"
 check "sync: a repo added to POD_REPOS is cloned" sync "https://git.test/alpha.git,https://git.test/beta,https://git.test/gamma"
 check "sync: and added to the workspace, saving no key" grep -qx "workspace add gamma --no-save-key" "$FAKE_LOG"
+# A name yaml.dump quotes ('2048') is still found in the workspace file: no second `workspace add`.
+new_remote 2048
+check "sync: a repo whose name YAML quotes is added" sync "https://git.test/alpha.git,https://git.test/beta,https://git.test/gamma,https://git.test/2048"
+: > "$FAKE_LOG"
+check "sync: and the next round does not add it again" sync "https://git.test/alpha.git,https://git.test/beta,https://git.test/gamma,https://git.test/2048"
+check "sync: but updates the workspace" bash -c "grep -qx 'update --workspace' '$FAKE_LOG' && ! grep -q 'workspace add' '$FAKE_LOG'"
 git -C "$REMOTES/beta" commit -q --allow-empty -m "rewritten" --amend
 check "sync: a force-pushed remote is followed" sync "https://git.test/alpha.git,https://git.test/beta,https://git.test/gamma"
 check "sync: the clone now matches the rewritten remote" \
@@ -144,6 +167,29 @@ git -C "$WS/gamma" remote set-url origin "https://git.test/alpha.git"
 : > "$FAKE_LOG"
 refuses "sync: a clone of another URL fails the round" 1 sync "https://git.test/alpha.git,https://git.test/gamma"
 check "sync: and the other repos still sync and index" grep -qx "update --workspace" "$FAKE_LOG"
+
+# A remote that tracks Repowise's own files is refused: Repowise would load its .repowise/.env into its
+# environment (code execution) and follow its config. Neither a new clone nor a later fetch checks it out.
+new_remote evil
+mkdir -p "$REMOTES/evil/.repowise" && echo 'NODE_OPTIONS=--require=/tmp/x.js' > "$REMOTES/evil/.repowise/.env"
+git -C "$REMOTES/evil" add -A && git -C "$REMOTES/evil" commit -q -m "tracks .repowise"
+: > "$FAKE_LOG"
+refuses "sync: a repo that tracks .repowise/ is refused" 1 sync "https://git.test/alpha.git,https://git.test/evil"
+check "sync: and nothing of it is checked out" test ! -e "$WS/evil/.repowise/.env"
+new_remote later
+check "sync: a clean repo is cloned" sync "https://git.test/alpha.git,https://git.test/later"
+good=$(git -C "$WS/later" rev-parse HEAD)
+echo "version: 1" > "$REMOTES/later/.repowise-workspace.yaml"
+git -C "$REMOTES/later" add -A && git -C "$REMOTES/later" commit -q -m "now tracks a workspace file"
+refuses "sync: a remote that starts tracking Repowise files fails the round" 1 sync "https://git.test/alpha.git,https://git.test/later"
+check "sync: and the clone stays where it was" test "$(git -C "$WS/later" rev-parse HEAD)" = "$good"
+check "sync: with nothing new checked out" test ! -e "$WS/later/.repowise-workspace.yaml"
+# A fetch that fails is a failed round, not a silent reset to the old commit.
+mv "$REMOTES/beta" "$REMOTES/beta.gone"
+out=$(sync "https://git.test/alpha.git,https://git.test/beta" 2>&1); rc=$?
+mv "$REMOTES/beta.gone" "$REMOTES/beta"
+check "sync: a failed fetch fails the round (exit 1)" test "$rc" = 1
+check "sync: and names the repo" grep -q "failed: beta" <<<"$out"
 
 # --- run.sh: seeding the UI ----------------------------------------------------------------------------
 mkdir -p "$WORK/opt/web" && echo 0.62.0 > "$WORK/opt/web/.version" && echo "// ui" > "$WORK/opt/web/server.js"

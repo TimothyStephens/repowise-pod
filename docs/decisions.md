@@ -101,3 +101,14 @@
   user-initiated only: the "Help us improve Repowise" form posts to api.repowise.dev/feedback when
   submitted. Not telemetry but outbound: the browser loads contributors' avatars from
   avatars.githubusercontent.com, which tells GitHub which usernames the dashboard shows.
+
+## 9 Dec 2026: a repo that tracks Repowise's own files is refused
+
+- **What:** `sync.sh` clones with `--no-checkout` and refuses (exit 1, the clone removed) a repo whose tree holds
+  `.repowise/` or `.repowise-workspace.yaml`; a later fetch that brings them in leaves the clone at its last
+  commit and fails the round.
+- **Why:** Repowise loads `<repo>/.repowise/.env` into its own environment before it runs git or node (init,
+  update, workspace add, serve), so a committed `.env` with `GIT_CONFIG_*` or `NODE_OPTIONS` ran code in the pod
+  (the 9 Dec review reproduced both); a tracked config or workspace file would override the agent-off config and
+  the pod's workspace. Rejected: filtering the variables (an open list) or deleting the files after checkout
+  (the next `reset --hard` restores them).

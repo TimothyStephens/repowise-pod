@@ -8,7 +8,8 @@
 #   POD_DATA (default /data), REPOWISE (default: repowise on PATH).
 # Exit: 0 when every repo synced and the index ran; 2 when refused before any clone (a bad URL, two URLs with
 #   one name, a clone named `packages`, an empty POD_REPOS); 1 when a repo failed to clone or fetch or is a
-#   clone of another URL (the others still sync and index); a failing repowise command's status otherwise.
+#   clone of another URL, tracks Repowise's own files, or could not be added to the workspace (the others still
+#   sync and index); a failing repowise command's status otherwise.
 # A repo removed from POD_REPOS stays in the workspace until you remove it by hand (README).
 # Why https clones only: see docs/decisions.md, "30 Nov 2026: clone from the remote, never bind a checkout".
 set -euo pipefail
@@ -69,11 +70,38 @@ repo_name() {
   printf '%s' "$name"
 }
 
+# tracks_repowise_files DIR REF: true when REF's tree holds Repowise's own files. Repowise loads
+# <repo>/.repowise/.env into its environment (GIT_CONFIG_*, NODE_OPTIONS: code execution in the pod) and follows
+# a tracked config or workspace file, so such a repo is never checked out.
+# See docs/decisions.md, "9 Dec 2026: a repo that tracks Repowise's own files is refused".
+tracks_repowise_files() {
+  [ -n "$(git -C "$1" ls-tree -r --name-only "$2" -- .repowise .repowise-workspace.yaml)" ]
+}
+
+# indexed DIR: true when Repowise finished a sync of DIR (it writes last_sync_commit only at the end; wiki.db
+# exists from the start of init).
+indexed() {
+  grep -qE '"last_sync_commit"[[:space:]]*:[[:space:]]*"[0-9a-f]{7,}"' "$1/.repowise/state.json" 2>/dev/null
+}
+
+# workspace_has NAME: true when the workspace file lists NAME (parsed: yaml.dump quotes names like '2048').
+workspace_has() {
+  python3 -c 'import sys, yaml
+d = yaml.safe_load(open(".repowise-workspace.yaml")) or {}
+sys.exit(0 if sys.argv[1] in [str(r.get("path")) for r in d.get("repos") or []] else 1)' "$1"
+}
+
 sync_repo() {
   local url="$1" name="$2" dir="$WS/$2"
   if [ ! -d "$dir/.git" ]; then
     log "cloning $name"
-    GIT_TERMINAL_PROMPT=0 git clone --quiet --no-recurse-submodules "$url" "$dir"
+    GIT_TERMINAL_PROMPT=0 git clone --quiet --no-checkout --no-recurse-submodules "$url" "$dir" || return 1
+    if tracks_repowise_files "$dir" HEAD; then
+      log "refused: $url tracks Repowise's own files (.repowise/ or .repowise-workspace.yaml)"
+      rm -rf "$dir"
+      return 1
+    fi
+    git -C "$dir" reset --quiet --hard HEAD || return 1
     return
   fi
   # The configured URL, not `remote get-url`: that one applies url.insteadOf rewriting.
@@ -83,11 +111,16 @@ sync_repo() {
     log "refused: $dir is a clone of '$origin', not $url; remove it by hand"
     return 2
   fi
-  GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet --prune origin
+  # Called as an `if` condition, where set -e is off: every step returns its own failure.
+  GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet --prune origin || return 1
+  git -C "$dir" remote set-head origin --auto >/dev/null || return 1
+  if tracks_repowise_files "$dir" origin/HEAD; then
+    log "refused: $url now tracks Repowise's own files; the clone stays at its last commit"
+    return 1
+  fi
   # The clone is the pod's own: its tracked files follow the remote's default branch exactly. Untracked
   # files (Repowise's .repowise/) stay.
-  git -C "$dir" remote set-head origin --auto >/dev/null
-  git -C "$dir" reset --quiet --hard origin/HEAD
+  git -C "$dir" reset --quiet --hard origin/HEAD || return 1
 }
 
 main() {
@@ -110,28 +143,37 @@ main() {
     seen[$name]="$url"
     names+=("$name")
   done
+  local synced=()
   for name in "${names[@]}"; do
     if sync_repo "${seen[$name]}" "$name"; then
       seed_config "$WS/$name"
+      synced+=("$name")
     else
       log "failed: $name (the rest still sync)"; failed=1
     fi
   done
   cd "$WS"
+  # An index cut short (the pod stopped during init) is started again: everything of it but the config goes.
+  for name in "${synced[@]}"; do
+    if [ -e "$name/.repowise/wiki.db" ] && ! indexed "$name"; then
+      log "discarding the unfinished index of $name"
+      find "$name/.repowise" -mindepth 1 -maxdepth 1 ! -name config.yaml -exec rm -rf {} +
+    fi
+  done
   # `init .` over one repo indexes it in place with no workspace file; a second repo makes the next init build one.
   # See docs/decisions.md, "1 Dec 2026: one repo is indexed in place; no clone named `packages`".
-  if [ ! -f .repowise-workspace.yaml ] && [ "${#names[@]}" -eq 1 ] && [ -f "${names[0]}/.repowise/wiki.db" ]; then
+  if [ ! -f .repowise-workspace.yaml ] && [ "${#names[@]}" -eq 1 ] && indexed "${names[0]}"; then
     (cd "${names[0]}" && "$RW" update)
   elif [ ! -f .repowise-workspace.yaml ]; then
     log "first index of ${#names[@]} repos (minutes per repo)"
     "$RW" init . --yes --no-prose --all "${NO_AGENT_SETUP[@]}"
   else
-    for name in "${names[@]}"; do
-      if [ -d "$name/.git" ] && ! grep -qE "^- path: ${name}\$" .repowise-workspace.yaml; then
+    for name in "${synced[@]}"; do
+      if ! workspace_has "$name"; then
         log "adding $name to the workspace"
         # `workspace add` has none of init's agent switches but --no-save-key; tests/e2e.sh checks that it
         # and `update` leave the clones' tracked files alone.
-        "$RW" workspace add "$name" --no-save-key
+        "$RW" workspace add "$name" --no-save-key || { log "failed: adding $name"; failed=1; }
       fi
     done
     "$RW" update --workspace

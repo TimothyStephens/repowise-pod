@@ -35,6 +35,9 @@ POD_REFRESH_MINUTES=30
 - With a single repo Repowise makes no workspace: the repo is indexed in place and the dashboard serves it
   from there. Adding a second repo later turns the index into a workspace on the next sync; restart the pod
   (`podman restart <container>`) so the dashboard serves the workspace.
+- A repo that tracks Repowise's own files (`.repowise/`, `.repowise-workspace.yaml`) is refused: Repowise
+  loads `.repowise/.env` into its environment, which would let the repo run code in the pod. If a listed repo
+  starts tracking them, its clone stays at the last commit and every sync reports it as failed.
 - A clone may not be named `packages` (refused): `repowise serve` builds and runs a `packages/web` it finds
   in a parent of its directory.
 - A repo removed from `POD_REPOS` stays in the dashboard until you remove it from the volume

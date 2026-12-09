@@ -35,15 +35,17 @@ seed_ui() {
 }
 
 # serve_dir -> where serve must run: the workspace, or with a single repo (no workspace file) that repo's
-# clone, where its index is.
+# clone, where its finished index is.
 serve_dir() {
   local d found=()
   if [ -f "$WS/.repowise-workspace.yaml" ]; then
     printf '%s' "$WS"
     return
   fi
-  for d in "$WS"/*/.repowise/wiki.db; do
-    [ -f "$d" ] && found+=("${d%/.repowise/wiki.db}")
+  # Indexed = a finished sync (last_sync_commit), not wiki.db, which init creates at its start.
+  for d in "$WS"/*/.repowise/state.json; do
+    grep -qE '"last_sync_commit"[[:space:]]*:[[:space:]]*"[0-9a-f]{7,}"' "$d" 2>/dev/null \
+      && found+=("${d%/.repowise/state.json}")
   done
   if [ "${#found[@]}" -eq 1 ]; then
     printf '%s' "${found[0]}"
