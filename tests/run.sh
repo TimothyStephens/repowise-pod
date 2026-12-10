@@ -220,6 +220,70 @@ check "sync: a lone repo is indexed" sync "https://git.test/alpha.git"
 refuses "sync: a second repo that fails to clone fails the round" 1 sync "https://git.test/alpha.git,https://git.test/missing"
 check "sync: and the cloned one is updated in place, not initialised again" test "$(cat "$FAKE_LOG.cwd")" = "alpha update"
 
+# --- sync.sh: POD_GITHUB_USER ---------------------------------------------------------------------------
+# A fake curl answers the GitHub API from $FAKE_GH/<user>-<page>.json, and fails like curl -f on a 404
+# (exit 22) when there is no such file. gh_page USER PAGE NAME[:fork|:archived|=URL]... writes one page.
+mkdir -p "$WORK/ghbin" "$WORK/gh"
+cat > "$WORK/ghbin/curl" <<'EOF2'
+#!/bin/bash
+url="${*: -1}"; printf '%s\n' "$url" >> "$FAKE_CURL_LOG"
+[[ "$url" =~ ^https://api\.github\.com/users/([^/?]+)/repos\?.*[?\&]page=([0-9]+) ]] || exit 3
+f="$FAKE_GH/${BASH_REMATCH[1]}-${BASH_REMATCH[2]}.json"
+[ -f "$f" ] || exit 22
+cat "$f"
+EOF2
+chmod +x "$WORK/ghbin/curl"
+gh_page() {
+  python3 - "$@" > "$WORK/gh/$1-$2.json" <<'EOF2'
+import json, sys
+out = []
+for spec in sys.argv[3:]:
+    spec, _, url = spec.partition("=")
+    name, _, flag = spec.partition(":")
+    out.append({"name": name, "clone_url": url or f"https://git.test/{name}",
+                "fork": flag == "fork", "archived": flag == "archived", "disabled": False})
+print(json.dumps(out))
+EOF2
+}
+gh_sync() { # gh_sync POD_REPOS POD_GITHUB_USER
+  PATH="$WORK/ghbin:$PATH" FAKE_GH="$WORK/gh" FAKE_CURL_LOG="$WORK/curl.log" \
+    POD_DATA="$WORK/data" POD_REPOS="$1" POD_GITHUB_USER="$2" bash "$HERE/pod/sync.sh"
+}
+new_remote delta; new_remote epsilon; git init -q "$REMOTES/hollow"
+forks=(); for i in $(seq 1 97); do forks+=("fork$i:fork"); done
+gh_page tim 1 "${forks[@]}" old:archived delta "alpha=https://other.test/alpha.git"
+gh_page tim 2 epsilon .github packages alpha.git hollow
+rm -rf "$WORK/data"; : > "$FAKE_LOG"; : > "$WORK/curl.log"
+check "github: a round with POD_GITHUB_USER succeeds" gh_sync "https://git.test/alpha.git" tim
+check "github: the user's repos are cloned beside POD_REPOS" test -d "$WS/alpha/.git" -a -d "$WS/delta/.git" -a -d "$WS/epsilon/.git"
+check "github: forks and archived repos are left out" test ! -e "$WS/fork1" -a ! -e "$WS/old"
+check "github: names the pod refuses are skipped, not cloned" test ! -e "$WS/.github" -a ! -e "$WS/packages"
+check "github: a repo with no commits is skipped and leaves no clone" test ! -e "$WS/hollow"
+check "github: the repo POD_REPOS already lists is cloned once" bash -c "shopt -s nocaseglob; set -- \"$WS\"/alpha*; test \$# = 1"
+check "github: and stays a clone of the POD_REPOS URL" \
+  test "$(git -C "$WS/alpha" config --get remote.origin.url)" = "https://git.test/alpha.git"
+check "github: every page is read, and no more (a page of fewer than 100 is the last)" \
+  test "$(grep -c 'api.github.com/users/tim/repos?type=owner&per_page=100&page=[12]$' "$WORK/curl.log")" = 2
+check "github: one workspace init over the three clones" grep -q "^init . " "$FAKE_LOG"
+new_remote zeta
+gh_page tim 2 epsilon zeta
+: > "$FAKE_LOG"
+check "github: a repo the user creates later is picked up" gh_sync "https://git.test/alpha.git" tim
+check "github: and added to the workspace" grep -qx "workspace add zeta --no-save-key" "$FAKE_LOG"
+gh_page tim 1 "${forks[@]}" old:archived delta delta2:fork
+check "github: POD_GITHUB_USER alone is enough" gh_sync "" tim
+: > "$FAKE_LOG"
+refuses "github: an API that cannot be read fails the round" 1 gh_sync "https://git.test/alpha.git" nobody
+check "github: and the known repos still sync and index" grep -qx "update --workspace" "$FAKE_LOG"
+check "sync: a clone is matched to its URL ignoring case and a .git suffix, as GitHub does" \
+  gh_sync "https://GIT.test/alpha" ""
+gh_page empty 1 only:fork
+rm -rf "$WORK/data"; : > "$FAKE_LOG"
+refuses "github: a user with nothing to sync fails the round" 1 gh_sync "" empty
+check "github: and Repowise is not run over an empty folder" test ! -s "$FAKE_LOG"
+refuses "github: refuses a POD_GITHUB_USER that is not a GitHub user name" 2 gh_sync "" "tim/../x"
+refuses "sync: refuses an empty POD_REPOS and POD_GITHUB_USER" 2 gh_sync " , " ""
+
 # --- run.sh: seeding the UI ----------------------------------------------------------------------------
 mkdir -p "$WORK/opt/web" && echo 0.62.0 > "$WORK/opt/web/.version" && echo "// ui" > "$WORK/opt/web/server.js"
 seed() { HOME="$WORK/home" POD_OPT="$WORK/opt" POD_RUN_SOURCED=1 bash -c ". '$HERE/pod/run.sh'; seed_ui"; }

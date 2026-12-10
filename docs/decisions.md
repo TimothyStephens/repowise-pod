@@ -149,3 +149,21 @@
   in the line so a reader sees what the digest is. To bump: pull the tag on the host, take the new digest the
   same way, replace it, rebuild with `ab deploy`. Rejected: a `BASE_DIGEST` build argument like agentbox's
   Makefile (`ab deploy` builds with the compose file's defaults, so it would stay unset).
+
+## 10 Dec 2026: POD_GITHUB_USER lists a user's public repos each round
+
+- **What:** with `POD_GITHUB_USER` set, every sync reads `api.github.com/users/<user>/repos?type=owner` (pages of
+  100, ten at most, unauthenticated, with curl) and syncs each repo that is not a fork, archived or disabled,
+  beside `POD_REPOS`. Discovered repos whose clone name the pod refuses, or whose name a `POD_REPOS` repo already
+  takes, are skipped with a log line, not refused (a user's repo list is not configuration the user typed). A repo
+  with no commits is skipped and its empty clone removed, for every repo: an empty clone has no HEAD, and every
+  later fetch round failed on it. A list that cannot be read fails the round (exit 1) and the known clones still
+  sync.
+- **Why:** Tim asked for the whole public account to be indexed, new repos included, without editing `.env` and
+  redeploying. Indexing a new repo without a review step matches the pod's rule that what is pushed is what is
+  indexed; it does mean a large new repo lengthens a round with no warning. Forks are left out because they are
+  mostly other people's code; archived repos because they do not change.
+- **Rejected:** a token (private repos are out of scope, and a key would sit in the pod; 60 requests an hour is
+  far above one per 100 repos per round); listing in Python with urllib (curl is already in the image, and the
+  tests fake it on PATH like they fake repowise); removing clones of repos that leave the list (a failed or
+  partial listing would delete an index; removal stays manual, as for `POD_REPOS`).

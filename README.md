@@ -20,17 +20,25 @@ gate refuses those anyway).
 
 ## Configure
 
-The pod reads two variables from the project's real `.env` (gitignored; `ab deploy` copies it into the
-deploy):
+The pod reads three variables from the project's real `.env` (gitignored; `ab deploy` copies it into the
+deploy); set `POD_REPOS`, `POD_GITHUB_USER` or both:
 
 ```
 POD_REPOS=https://github.com/<you>/<repo-a>.git,https://github.com/<you>/<repo-b>.git
+POD_GITHUB_USER=<you>
 POD_REFRESH_MINUTES=30
 ```
 
 - `POD_REPOS`: https:// git URLs, separated by commas or spaces. No credentials in the URL, no ssh or file URLs (refused).
   Each clone is named after the URL's last part; two URLs whose names match ignoring case are refused (Repowise lowercases them). Private repos
   are not supported.
+- `POD_GITHUB_USER`: a GitHub user name. Each sync asks GitHub's public API for that user's repos and syncs
+  every one that is not a fork, archived or empty, so a repo you create or make public is picked up on the next
+  sync, with no deploy. The API allows 60 unauthenticated requests an hour per address; a sync uses one per 100
+  repos (at most 1,000 repos). If the list cannot be read the sync fails, and the repos already cloned still
+  sync. A repo whose name the pod refuses (below) is skipped with a log line each sync; so is one whose name
+  another repo's clone already has. One that `POD_REPOS` also lists is synced once. A repo you delete, archive or
+  make private stays in the dashboard until you remove it (below).
 - `POD_REFRESH_MINUTES` (default 30, whole minutes): how often it fetches and re-indexes what changed.
 - With a single repo Repowise makes no workspace: the repo is indexed in place and the dashboard serves it
   from there. Adding a second repo later turns the index into a workspace on the next sync; restart the pod
@@ -42,7 +50,7 @@ POD_REFRESH_MINUTES=30
   in a parent of its directory.
 - Nor `build`, `dist`, `target`, `vendor`, `coverage`, `htmlcov`, `venv`, `node_modules` or `site-packages`
   (refused): Repowise's workspace scan skips folders with those names, so the repo would never be indexed.
-- A repo removed from `POD_REPOS` stays in the dashboard until you remove it from the volume:
+- A repo removed from `POD_REPOS` (or no longer listed for `POD_GITHUB_USER`) stays in the dashboard until you remove it from the volume:
   `podman exec -w /data/workspace <container> repowise workspace remove <alias>`, where the alias is the
   clone's name in lower case (`repowise workspace list` shows it), then delete the clone
   (`podman exec <container> rm -rf /data/workspace/<name>`).
@@ -85,14 +93,14 @@ names that agents wrote, rendered by a web app. To change the port, edit `compos
   dashboard; the guard lets through only requests whose Host, and Origin when sent, is 127.0.0.1, localhost
   or [::1]. That stops another website open in your browser (cross-origin requests carry its Origin) and
   DNS rebinding (the hostile name is in the Host). Each request goes upstream on its own connection.
-- `pod/sync.sh`: clone or fetch each repo (the clones follow the remote's default branch, force pushes
+- `pod/sync.sh`: list `POD_GITHUB_USER`'s public repos (api.github.com), clone or fetch each repo (the clones follow the remote's default branch, force pushes
   included) and give each a Repowise config with every agent-facing file off; then `repowise init` the
   first time, and after that `repowise update` in the one clone, or `repowise workspace add` for a new
   repo and `repowise update --workspace`.
 - `pod/patch_repowise.py`: see "No vector store".
 - Telemetry and phone-home are off (`REPOWISE_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, `REPOWISE_OFFLINE`, and
   the bundled libraries' switches in the `Containerfile`; see `docs/decisions.md`). The container still
-  has the deploy's normal egress, which the sync needs; the browser fetches contributors' avatars from
+  has the deploy's normal egress, which the sync needs (GitHub, and api.github.com for `POD_GITHUB_USER`); the browser fetches contributors' avatars from
   avatars.githubusercontent.com.
 
 ## No vector store
