@@ -94,7 +94,9 @@
   tests/run.sh checks each.
 - **Why, from the 0.62.0 source:** Repowise has two telemetry emitters, the CLI's
   (`cli/platform/settings.py`) and the server's (`core/platform/telemetry.py`), both posting to
-  api.repowise.dev/telemetry/events and both off under any of the first three variables; its PyPI version
+  api.repowise.dev/telemetry/events and both off under any of the first three variables (the UI's
+  `POST /api/telemetry/view`, answered 204 in the pod's log, goes to the server's emitter, whose `record_event`
+  returns before sending: `server/routers/telemetry.py`, read 10 Dec); its PyPI version
   check (`core/upgrade/release.py::fetch_latest_version`, called by serve and update) is off under the same.
   litellm fetches its model price list from GitHub at import unless offline (`get_model_cost_map.py`);
   Repowise imports it only for model features, which the pod does not use. The UI bundle carries no
