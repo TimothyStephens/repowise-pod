@@ -1,7 +1,7 @@
 #!/bin/bash
 # End to end with the real, patched Repowise (no container): sync.sh clones fixture repos (local git behind
-# https:// names), indexes them, picks up a new commit and a new repo; nothing but `.repowise/` may appear in
-# the clones, nothing agent-facing in HOME; then `serve` from the workspace lists both repos and answers the UI.
+# https:// names), indexes them, picks up a new commit and a new repo, re-adds a half-added one; nothing but
+# `.repowise/` may appear in the clones, nothing agent-facing in HOME; then `serve` from the workspace lists both repos and answers the UI.
 #
 #   REPOWISE_BIN=<venv>/bin REPOWISE_WEB=<dir> bash tests/e2e.sh
 #     REPOWISE_BIN: a venv with requirements.txt installed and the patch run
@@ -112,6 +112,15 @@ check "e2e: the third repo was indexed" test -f "$WS/gamma/.repowise/wiki.db"
 check "e2e: the workspace index is at the new commit" at_head "$WS/.repowise-workspace.yaml"
 check "e2e: workspace add and update left the clones' files alone" both_clean
 check "e2e: still nothing agent-facing" agent_files
+check "e2e: a normal round re-adds nothing" bash -c "! grep -q 'taking .* out of the workspace' '$WORK/sync.log'"
+# 5. A repo listed in the workspace whose index never finished (the pod stopped mid-add): removed and added again.
+rm "$WS/gamma/.repowise/state.json"
+round "a half-added repo is added again" "https://git.test/alpha,https://git.test/beta,https://git.test/gamma"
+check "e2e: it was taken out and added back" bash -c \
+  "grep -q 'taking gamma out of the workspace' '$WORK/sync.log' && grep -q 'adding gamma to the workspace' '$WORK/sync.log'"
+check "e2e: it is indexed again" grep -q '"last_sync_commit"' "$WS/gamma/.repowise/state.json"
+check "e2e: and listed once" test "$(grep -cE '^- path: gamma$' "$WS/.repowise-workspace.yaml")" = 1
+check "e2e: the re-add left the clones' files alone" both_clean
 
 # serve from the workspace, as run.sh does: the UI port is reached directly, then through the host guard
 API=$((20000 + RANDOM % 20000)); UI=$((API + 1))

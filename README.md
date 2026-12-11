@@ -20,12 +20,13 @@ gate refuses those anyway).
 
 ## Configure
 
-The pod reads three variables from the project's real `.env` (gitignored; `ab deploy` copies it into the
+The pod reads four variables from the project's real `.env` (gitignored; `ab deploy` copies it into the
 deploy); set `POD_REPOS`, `POD_GITHUB_USER` or both:
 
 ```
 POD_REPOS=https://github.com/<you>/<repo-a>.git,https://github.com/<you>/<repo-b>.git
 POD_GITHUB_USER=<you>
+POD_GITHUB_SKIP=<big-data-repo>,<another>
 POD_REFRESH_MINUTES=30
 ```
 
@@ -39,6 +40,14 @@ POD_REFRESH_MINUTES=30
   sync. A repo whose name the pod refuses (below) is skipped with a log line each sync; so is one whose name
   another repo's clone already has. One that `POD_REPOS` also lists is synced once. A repo you delete, archive or
   make private stays in the dashboard until you remove it (below).
+- `POD_GITHUB_SKIP`: names of `POD_GITHUB_USER`'s repos not to sync, separated by commas or spaces (case
+  ignored). Use it for repos too big to index: Repowise holds a repo in memory while it indexes it, and the
+  kernel kills it on one that does not fit. A skipped repo already in the workspace is taken out of it on the
+  next sync; its clone stays in the volume until you delete it
+  (`podman exec <container> rm -rf /data/workspace/<name>`). A repo `POD_REPOS` lists is synced anyway.
+- A repo whose `workspace add` fails (killed, for one) is left out of the workspace, so the others still update;
+  every sync tries it again and logs `failed: adding <name>` until you skip it. A clone the connection cuts
+  short is tried once more in the same sync.
 - `POD_REFRESH_MINUTES` (default 30, whole minutes): how often it fetches and re-indexes what changed.
 - With a single repo Repowise makes no workspace: the repo is indexed in place and the dashboard serves it
   from there. Adding a second repo later turns the index into a workspace on the next sync; restart the pod
@@ -96,7 +105,8 @@ names that agents wrote, rendered by a web app. To change the port, edit `compos
 - `pod/sync.sh`: list `POD_GITHUB_USER`'s public repos (api.github.com), clone or fetch each repo (the clones follow the remote's default branch, force pushes
   included) and give each a Repowise config with every agent-facing file off; then `repowise init` the
   first time, and after that `repowise update` in the one clone, or `repowise workspace add` for a new
-  repo and `repowise update --workspace`.
+  repo (and `repowise workspace remove` for a skipped repo or one whose add failed) and
+  `repowise update --workspace`.
 - `pod/patch_repowise.py`: see "No vector store".
 - Telemetry and phone-home are off (`REPOWISE_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, `REPOWISE_OFFLINE`, and
   the bundled libraries' switches in the `Containerfile`; see `docs/decisions.md`). The container still

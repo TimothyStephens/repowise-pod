@@ -167,3 +167,19 @@
   far above one per 100 repos per round); listing in Python with urllib (curl is already in the image, and the
   tests fake it on PATH like they fake repowise); removing clones of repos that leave the list (a failed or
   partial listing would delete an index; removal stays manual, as for `POD_REPOS`).
+
+## 10 Dec 2026: a repo whose index fails is taken out of the workspace; POD_GITHUB_SKIP
+
+- **What:** a repo whose `workspace add` fails is removed from the workspace again (`workspace remove`), and so
+  is one listed with no finished index (left by a stopped or killed round), which is then added again. Names in
+  `POD_GITHUB_SKIP` are left out of the `POD_GITHUB_USER` listing and taken out of the workspace; their clones
+  stay. A failed clone is tried once more in the same round.
+- **Why:** on the first deploy with `POD_GITHUB_USER`, Repowise was SIGKILLed (out of memory, most likely)
+  indexing the largest data repos. A killed `workspace add` has already listed the repo, and
+  `update --workspace` is one process over all repos, so every later round died on it and no repo was updated.
+  The data repos are not code worth indexing, so a skip list by name, not a memory limit raise, is the fix the
+  user controls. GitHub reset the clone of a large repo twice in a row; one retry costs nothing on success.
+- **Rejected:** a size limit from the API's `size` field (the size of a repo's git history does not predict
+  what indexing it holds in memory, and a limit low enough to catch the data repos also drops code repos
+  that carry large files); deleting a skipped repo's clone (removal of data stays manual, as for a repo that leaves the list);
+  running `update` per repo to contain a kill (it would change how the workspace's cross-repo index is built).

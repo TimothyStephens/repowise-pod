@@ -9,13 +9,16 @@
 #   POD_GITHUB_USER: a GitHub user name; each round lists the user's public repos (api.github.com, at most 1,000)
 #   and syncs those that are not forks, archived or empty. One whose name the pod refuses, or that another repo's
 #   clone name already takes, is skipped with a log line; one POD_REPOS lists too is synced once.
+#   POD_GITHUB_SKIP: comma- or space-separated names of the user's repos not to sync (case aside); one already in
+#   the workspace is taken out of it each round it is listed there (its clone stays: delete it by hand).
+#   POD_REPOS wins over it.
 #   POD_DATA (default /data), REPOWISE (default: repowise on PATH).
 # Exit: 0 when every repo synced and the index ran; 2 when refused before any clone (a bad POD_REPOS URL, two
 #   URLs with one name, a clone named `packages` or a name Repowise's workspace scan skips, a POD_GITHUB_USER that
 #   is not a user name, both variables empty); 1 when the user's repos could not be listed, or a repo failed to
-#   clone or fetch or is a clone of another URL, tracks Repowise's own files, or could not be added to the
-#   workspace (the others still sync and index), or when nothing has been cloned at all; a failing repowise
-#   command's status otherwise.
+#   clone (after one retry) or fetch or is a clone of another URL, tracks Repowise's own files, or could not be
+#   added to the workspace (it is left out of it, so the others still sync and index), or when nothing has been
+#   cloned at all; a failing repowise command's status otherwise.
 # A repo removed from POD_REPOS (or deleted, archived or made private on GitHub) stays in the workspace until you
 # remove it by hand (README).
 # Why https clones only: see docs/decisions.md, "30 Nov 2026: clone from the remote, never bind a checkout".
@@ -127,11 +130,28 @@ indexed() {
   grep -qE '"last_sync_commit"[[:space:]]*:[[:space:]]*"[0-9a-f]{7,}"' "$1/.repowise/state.json" 2>/dev/null
 }
 
-# workspace_has NAME: true when the workspace file lists NAME (parsed: yaml.dump quotes names like '2048').
-workspace_has() {
+# workspace_alias NAME: print the alias of the workspace repo whose path is NAME (case aside); exit 1 when the
+# workspace file lists none. Parsed, not grepped: yaml.dump quotes names like '2048'.
+workspace_alias() {
   python3 -c 'import sys, yaml
 d = yaml.safe_load(open(".repowise-workspace.yaml")) or {}
-sys.exit(0 if sys.argv[1] in [str(r.get("path")) for r in d.get("repos") or []] else 1)' "$1"
+for r in d.get("repos") or []:
+    if str(r.get("path")).lower() == sys.argv[1].lower():
+        print(r.get("alias") or r.get("path")); sys.exit(0)
+sys.exit(1)' "$1"
+}
+
+# workspace_drop NAME WHY: take NAME out of the workspace if it is listed (its clone and .repowise/ stay).
+workspace_drop() {
+  local alias
+  alias=$(workspace_alias "$1") || return 0
+  log "taking $1 out of the workspace: $2"
+  "$RW" workspace remove "$alias" >/dev/null
+}
+
+# clone URL DIR: one clone attempt; an interrupted one leaves nothing behind.
+clone() {
+  GIT_TERMINAL_PROMPT=0 git clone --quiet --no-checkout --no-recurse-submodules "$1" "$2" || { rm -rf "$2"; return 1; }
 }
 
 # sync_repo URL NAME: clone or fast-forward NAME. Exit 0 synced; 3 skipped (an empty repo, nothing cloned);
@@ -140,7 +160,11 @@ sync_repo() {
   local url="$1" name="$2" dir="$WS/$2"
   if [ ! -d "$dir/.git" ]; then
     log "cloning $name"
-    GIT_TERMINAL_PROMPT=0 git clone --quiet --no-checkout --no-recurse-submodules "$url" "$dir" || return 1
+    # GitHub resets the connection on big packs now and then; a second try usually gets through.
+    if ! clone "$url" "$dir"; then
+      log "clone of $name cut short; trying once more"
+      clone "$url" "$dir" || return 1
+    fi
     if ! git -C "$dir" rev-parse --verify --quiet HEAD >/dev/null; then
       log "skipped: $name has no commits yet"
       rm -rf "$dir"
@@ -174,8 +198,8 @@ sync_repo() {
 }
 
 main() {
-  local raw url name user found rc failed=0
-  declare -A seen=() lower=()
+  local raw url name user found rc skip failed=0
+  declare -A seen=() lower=() skipped=()
   local names=()
   raw="${POD_REPOS:-}"
   raw="${raw//,/ }"
@@ -189,6 +213,8 @@ main() {
     log "refused: POD_GITHUB_USER '$user' is not a GitHub user name"
     return 2
   fi
+  skip="${POD_GITHUB_SKIP:-}"
+  for name in ${skip//,/ }; do skipped[${name,,}]=1; done
   mkdir -p "$WS"
   for url in $raw; do
     name=$(repo_name "$url") || return 2
@@ -205,6 +231,7 @@ main() {
     if found=$(github_repos "$user"); then
       for url in $found; do
         name=$(repo_name "$url" skipped) || continue
+        [ -n "${skipped[${name,,}]:-}" ] && continue
         if [ -n "${lower[${name,,}]:-}" ]; then
           same_repo "$url" "${lower[${name,,}]}" ||
             log "skipped: $url (its clone name ${name,,} is taken by ${lower[${name,,}]})"
@@ -251,12 +278,23 @@ main() {
     log "first index of ${#clones[@]} repos (minutes per repo)"
     "$RW" init . --yes --no-prose --all "${NO_AGENT_SETUP[@]}"
   else
+    for name in "${!skipped[@]}"; do
+      [ -n "${lower[$name]:-}" ] || workspace_drop "$name" "POD_GITHUB_SKIP names it" || failed=1
+    done
     for name in "${synced[@]}"; do
-      if ! workspace_has "$name"; then
+      # `update --workspace` never indexes a listed repo whose add did not finish (the pod stopped, or it was
+      # killed): it is added again.
+      if ! indexed "$name"; then workspace_drop "$name" "its index never finished" || failed=1; fi
+      if ! workspace_alias "$name" >/dev/null; then
         log "adding $name to the workspace"
         # `workspace add` has none of init's agent switches but --no-save-key; tests/e2e.sh checks that it
         # and `update` leave the clones' tracked files alone.
-        "$RW" workspace add "$name" --no-save-key || { log "failed: adding $name"; failed=1; }
+        if ! "$RW" workspace add "$name" --no-save-key; then
+          # Listed but unindexed, it would take down every `update --workspace` (one process for all repos).
+          log "failed: adding $name (left out of the workspace; if it is too big to index, add it to POD_GITHUB_SKIP)"
+          workspace_drop "$name" "its add failed" || true
+          failed=1
+        fi
       fi
     done
     "$RW" update --workspace

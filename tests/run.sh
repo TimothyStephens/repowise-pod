@@ -91,25 +91,39 @@ new_remote() {
 new_remote alpha.git; new_remote beta; new_remote gamma
 # A fake repowise: records its arguments (and where it ran), and does what Repowise 0.62.0 does on the points
 # sync.sh relies on: init over two or more repos writes the workspace file (with yaml.dump, which quotes names
-# such as '2048'), over one it indexes that repo in place; a finished init or update records last_sync_commit
-# in the repo's .repowise/state.json (only then is a repo indexed).
+# such as '2048'; alias = the lowercased name), over one it indexes that repo in place; a finished init or
+# update records last_sync_commit in the repo's .repowise/state.json (only then is a repo indexed). A repo
+# holding HEAVY is killed mid-index, as the kernel kills Repowise on a repo too big for memory: `workspace add`
+# has listed it by then, and `update --workspace` dies on it.
 cat > "$WORK/bin/repowise" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
 printf '%s %s\n' "$(basename "$PWD")" "$1" >> "$FAKE_LOG.cwd"
 indexed() { mkdir -p "$1/.repowise" && : > "$1/.repowise/wiki.db" && \
   printf '{"last_sync_commit": "%s"}\n' "$(git -C "$1" rev-parse HEAD)" > "$1/.repowise/state.json"; }
+ws() { python3 -c 'import sys, yaml; exec(sys.argv[1])' "$@"; }
+LOAD='d = yaml.safe_load(open(".repowise-workspace.yaml")); rs = d["repos"]'
+SAVE='open(".repowise-workspace.yaml", "w").write(yaml.dump(d, sort_keys=False))'
 if [ "$1" = init ]; then
   set -- */
   for d in "$@"; do indexed "${d%/}"; done
   if [ "$#" -gt 1 ]; then
-    python3 -c 'import sys, yaml; print(yaml.dump({"version": 1, "repos": [{"path": p} for p in sys.argv[1:]]}))' \
-      "${@%/}" > .repowise-workspace.yaml
+    ws 'd = {"version": 1, "repos": [{"path": p, "alias": p.lower()} for p in sys.argv[2:]]}; '"$SAVE" "${@%/}"
   fi
 elif [ "$1" = workspace ] && [ "$2" = add ]; then
-  if grep -qE "^- path: '?$3'?\$" .repowise-workspace.yaml; then echo "Error: Alias '$3' already exists" >&2; exit 1; fi
+  if ws "$LOAD"'; sys.exit(sys.argv[2].lower() in [r["alias"] for r in rs])' "$3"; then :; else
+    echo "Error: Alias '${3,,}' already exists" >&2; exit 1; fi
+  ws "$LOAD"'; rs.append({"path": sys.argv[2], "alias": sys.argv[2].lower()}); '"$SAVE" "$3"
+  mkdir -p "$3/.repowise" && : > "$3/.repowise/wiki.db"
+  [ -e "$3/HEAVY" ] && kill -9 $$
   indexed "$3"
-  python3 -c 'import sys, yaml; d = yaml.safe_load(open(".repowise-workspace.yaml")); d["repos"].append({"path": sys.argv[1]}); open(".repowise-workspace.yaml", "w").write(yaml.dump(d))' "$3"
+elif [ "$1" = workspace ] && [ "$2" = remove ]; then
+  ws "$LOAD"'; n = len(rs); rs[:] = [r for r in rs if r["alias"] != sys.argv[2]]; '"$SAVE"'; sys.exit(len(rs) == n)' "$3" \
+    || { echo "Error: No repo with alias '$3' found" >&2; exit 1; }
+elif [ "$1" = update ] && [ "$2" = --workspace ]; then
+  for p in $(ws "$LOAD"'; print(" ".join(r["path"] for r in rs))'); do
+    if [ -e "$p/HEAVY" ]; then kill -9 $$; fi
+  done
 fi
 EOF
 chmod +x "$WORK/bin/repowise"
@@ -219,6 +233,28 @@ check "sync: a lone repo is indexed" sync "https://git.test/alpha.git"
 : > "$FAKE_LOG"; : > "$FAKE_LOG.cwd"
 refuses "sync: a second repo that fails to clone fails the round" 1 sync "https://git.test/alpha.git,https://git.test/missing"
 check "sync: and the cloned one is updated in place, not initialised again" test "$(cat "$FAKE_LOG.cwd")" = "alpha update"
+# A clone the network cuts short (GitHub resets big packs) is tried once more before the repo fails.
+# The fake git fails the first $FLAKY clones, leaving a partial directory as an interrupted clone can.
+REAL_GIT=$(command -v git)
+mkdir -p "$WORK/flakybin"
+cat > "$WORK/flakybin/git" <<EOF
+#!/bin/bash
+if [ "\$1" = clone ] && [ "\$(wc -l < "\$FLAKY_COUNT")" -lt "\$FLAKY" ]; then
+  echo x >> "\$FLAKY_COUNT"; mkdir -p "\${@: -1}/.git"; echo "fatal: early EOF" >&2; exit 128
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WORK/flakybin/git"
+flaky_sync() { # flaky_sync FAILURES POD_REPOS
+  : > "$WORK/flaky.count"
+  PATH="$WORK/flakybin:$PATH" FLAKY="$1" FLAKY_COUNT="$WORK/flaky.count" sync "$2"
+}
+rm -rf "$WORK/data"
+check "sync: a clone cut short once is tried again and succeeds" flaky_sync 1 "https://git.test/alpha.git"
+check "sync: and the retried clone is complete" git -C "$WS/alpha" rev-parse --verify -q HEAD
+rm -rf "$WORK/data"
+refuses "sync: a clone cut short twice fails the round" 1 flaky_sync 2 "https://git.test/alpha.git"
+check "sync: and leaves no partial clone" test ! -e "$WS/alpha"
 
 # --- sync.sh: POD_GITHUB_USER ---------------------------------------------------------------------------
 # A fake curl answers the GitHub API from $FAKE_GH/<user>-<page>.json, and fails like curl -f on a 404
@@ -245,9 +281,9 @@ for spec in sys.argv[3:]:
 print(json.dumps(out))
 EOF2
 }
-gh_sync() { # gh_sync POD_REPOS POD_GITHUB_USER
+gh_sync() { # gh_sync POD_REPOS POD_GITHUB_USER [POD_GITHUB_SKIP]
   PATH="$WORK/ghbin:$PATH" FAKE_GH="$WORK/gh" FAKE_CURL_LOG="$WORK/curl.log" \
-    POD_DATA="$WORK/data" POD_REPOS="$1" POD_GITHUB_USER="$2" bash "$HERE/pod/sync.sh"
+    POD_DATA="$WORK/data" POD_REPOS="$1" POD_GITHUB_USER="$2" POD_GITHUB_SKIP="${3:-}" bash "$HERE/pod/sync.sh"
 }
 new_remote delta; new_remote epsilon; git init -q "$REMOTES/hollow"
 forks=(); for i in $(seq 1 97); do forks+=("fork$i:fork"); done
@@ -283,6 +319,44 @@ refuses "github: a user with nothing to sync fails the round" 1 gh_sync "" empty
 check "github: and Repowise is not run over an empty folder" test ! -s "$FAKE_LOG"
 refuses "github: refuses a POD_GITHUB_USER that is not a GitHub user name" 2 gh_sync "" "tim/../x"
 refuses "sync: refuses an empty POD_REPOS and POD_GITHUB_USER" 2 gh_sync " , " ""
+
+# POD_GITHUB_SKIP: the user's repos that are not synced; one already in the workspace is taken out of it.
+new_remote kappa; new_remote heavy
+echo "too big" > "$REMOTES/heavy/HEAVY"; git -C "$REMOTES/heavy" add -A && git -C "$REMOTES/heavy" commit -q -m big
+gh_page kim 1 delta epsilon kappa
+rm -rf "$WORK/data"; : > "$FAKE_LOG"
+check "skip: a round of the user's repos" gh_sync "" kim
+git -C "$REMOTES/kappa" commit -q --allow-empty -m "kappa again"
+: > "$FAKE_LOG"
+check "skip: a skipped repo (named in any case) is not synced" gh_sync "" kim "Kappa, nothing-such"
+check "skip: and is taken out of the workspace" grep -qx "workspace remove kappa" "$FAKE_LOG"
+check "skip: and is not fetched" bash -c "test \"\$(git -C '$WS/kappa' rev-parse HEAD)\" != \"\$(git -C '$REMOTES/kappa' rev-parse HEAD)\" && ! grep -q kappa '$WS/.repowise-workspace.yaml'"
+: > "$FAKE_LOG"
+check "skip: the next round leaves it alone" gh_sync "" kim kappa
+check "skip: with no second removal" bash -c "! grep -q kappa '$FAKE_LOG'"
+check "skip: POD_REPOS still syncs a repo the skip list names" gh_sync "https://git.test/kappa" kim kappa
+check "skip: and keeps it in the workspace" grep -q kappa "$WS/.repowise-workspace.yaml"
+# A repo whose index is killed (out of memory) is left out of the workspace, so the others still update.
+gh_page kim 1 delta epsilon heavy
+: > "$FAKE_LOG"
+out=$(gh_sync "" kim 2>&1); rc=$?
+check "killed: a repo whose index is killed fails the round (exit 1)" test "$rc" = 1
+check "killed: and names it" grep -q "failed: adding heavy" <<<"$out"
+check "killed: it is taken out of the workspace again" bash -c "! grep -q heavy '$WS/.repowise-workspace.yaml'"
+check "killed: and the other repos still update" grep -qx "update --workspace" "$FAKE_LOG"
+check "killed: and the update is not killed" bash -c "! grep -q 'Killed.*update --workspace' <<<\"\$1\"" _ "$out"
+check "killed: once skipped, the round is clean" gh_sync "" kim heavy
+# A repo a stopped or killed round left listed with no finished index is added again (the update alone would
+# never index it).
+git -C "$REMOTES/heavy" rm -q HEAVY && git -C "$REMOTES/heavy" commit -q -m smaller
+python3 -c 'import yaml; p = "'"$WS"'/.repowise-workspace.yaml"; d = yaml.safe_load(open(p)); d["repos"].append({"path": "heavy", "alias": "heavy"}); open(p, "w").write(yaml.dump(d, sort_keys=False))'
+rm -f "$WS/heavy/.repowise/state.json"
+: > "$FAKE_LOG"
+check "half-added: a round with a listed, unindexed repo succeeds" gh_sync "" kim
+check "half-added: it is taken out of the workspace and added again" \
+  bash -c "grep -qx 'workspace remove heavy' '$FAKE_LOG' && grep -qx 'workspace add heavy --no-save-key' '$FAKE_LOG'"
+check "half-added: and is now indexed" grep -q last_sync_commit "$WS/heavy/.repowise/state.json"
+check "half-added: and listed once" test "$(grep -c 'path: heavy' "$WS/.repowise-workspace.yaml")" = 1
 
 # --- run.sh: seeding the UI ----------------------------------------------------------------------------
 mkdir -p "$WORK/opt/web" && echo 0.62.0 > "$WORK/opt/web/.version" && echo "// ui" > "$WORK/opt/web/server.js"
